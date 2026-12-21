@@ -25,10 +25,10 @@ def test_translation_placeholders_are_identical():
 
 
 def test_balance_template_accepts_all_fields():
-    rendered = T["ar"]["balance"].format(
-        balance="0.00", a=0, r=0, p=0, ref=0, need=3, link="https://t.me/x"
+    rendered = T["ar"]["balance_body"].format(
+        balance="0.00", a=0, r=0, p=0, ref=0, need=3, wallet="paypal", link="https://t.me/x"
     )
-    assert "رصيدك" in rendered
+    assert "الرصيد" in rendered
 
 
 def test_rejected_reason_template_accepts_reason():

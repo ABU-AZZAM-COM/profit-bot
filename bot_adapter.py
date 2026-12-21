@@ -1,19 +1,27 @@
-"""مكيّف بوت BotFather: تسجيل، مهام، مراجعة، سحب، وأوامر تحكم للمالك."""
+"""مكيّف بوت BotFather: تسجيل متدرّج، مهام، مراجعة، سحب، وأوامر تحكم للمالك.
 
+الواجهة مبنية في `ui.py` والنصوص في `i18n.py`، وكل مرحلة من مراحل التسجيل
+تستبدل التي قبلها (تحرير الرسالة نفسها) مع زر رجوع فعّال.
+"""
+
+import asyncio
 import json
 import logging
 from pathlib import Path
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.error import BadRequest, NetworkError, TimedOut
 from telegram.ext import (
     ApplicationBuilder,
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
     ConversationHandler,
+    ExtBot,
     MessageHandler,
     filters,
 )
+from telegram.request import HTTPXRequest
 
 from config import (
     BOT_TOKEN,
@@ -22,7 +30,9 @@ from config import (
     OWNER_IDS,
     REFERRALS_PER_REWARD,
 )
+from i18n import T, lang_of, tr
 import store
+import ui
 
 logging.basicConfig(
     format="%(asctime)s | %(levelname)s | %(message)s", level=logging.INFO
@@ -33,211 +43,181 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("bot")
 
 # حالات المحادثة
-LANGUAGE, WALLET, WALLET_ADDRESS, TERMS, MENU, AWAIT_CAPTION, AWAIT_WITHDRAW = range(7)
+START, LANGUAGE, WALLET, WALLET_ADDRESS, TERMS, MENU, AWAIT_CAPTION, AWAIT_WITHDRAW = range(8)
 
-WALLETS = {"paypal": "PayPal", "shamcash": "شام كاش", "google": "محفظة جوجل"}
-
-T = {
-    "ar": {
-        "welcome": "أهلاً بك! هذا بوت collects صور مقابل مكافآت.",
-        "step": "الخطوة {n}/4 — {name}",
-        "step_language": "اللغة",
-        "step_wallet": "المحفظة",
-        "step_address": "عنوان المحفظة",
-        "step_terms": "الشروط",
-        "language_hint": "اختر لغتك:",
-        "wallet_hint": "اختر المحفظة التي ستستلم عليها أرباحك:",
-        "address_hint": "أدخل عنوان محفظتك (البريد أو رقم الحساب):",
-        "back": "السابق",
-        "restart": "إعادة من البداية",
-        "done_language": "تم حفظ اللغة.",
-        "done_wallet": "تم اختيار المحفظة.",
-        "done_address": "تم حفظ عنوان المحفظة.",
-        "done_registration": "تم إكمال التسجيل.",
-        "language_done": "تم اختيار العربية. اختر المحفظة التيستلم عليها أرباحك:",
-        "wallet_done": "أدخل عنوان محفظتك (البريد أو رقم الحساب):",
-        "terms": (
-            "شروط الاشتراك:\n"
-            "- لا تقبل الصور المعمولة بواسطة الذكاء الاصطناعي.\n"
-            "- لا تقبل الصور ذات الجودة المنخفضة.\n"
-            "- لا تقبل الصور التي لا تحوي شيء.\n"
-            "- تُراجع صورك من لوحة التحكم، وقد تُرفض؛ يمكنك الضغط على «إعادة المراجعة» لطلب مراجعة أخرى.\n"
-            "- نرسل لك صوراً لتكتب شرحاً لها فقط.\n"
-            "- لا يمكن السحب قبل الوصول إلى 5$ تقريباً.\n"
-            "بالضغط على «موافق» أنت توافق على هذه الشروط."
-        ),
-        "menu": "حسابك جاهز. اختر ما تريد:",
-        "upload_hint": "أرسل الصورة الآن للمراجعة.",
-        "caption_hint": "اكتب شرحاً لهذه الصورة:",
-        "withdraw_hint": "أدخل المبلغ بالسنتات (مثال: 500 = 5$):",
-        "balance": "رصيدك: {balance}$\nمقبولة: {a}\nمرفوضة: {r}\nقيد المراجعة: {p}\nإحالاتك: {ref}/{need}\nرابطك: {link}",
-        "submitted": "تم إرسال المهمة للمراجعة.",
-        "accepted": "تم قبول المهمة وأضفنا {amount}$ لرصيدك.",
-        "rejected": "تم رفض المهمة. يمكنك الضغط على «إعادة المراجعة» من «حسابي».",
-        "reopened": "أُعيدت المهمة للمراجعة.",
-        "withdraw_done": "تم تسجيل طلب السحب.",
-        "min_withdraw": "الحد الأدنى للسحب {amount}$.",
-        "no_balance": "رصيدك غير كافٍ.",
-        "no_wallet": "أكمل التسجيل واختر محفظة أولاً.",
-        "no_stock": "لا توجد صور في المخزون بعد.",
-        "banned": "حسابك موقوف.",
-        "cancel": "أُلغي.",
-        "stored": "حُفظت رسالتك في صندوق الوارد.",
-        "account_summary": "مقبولة: {a} | مرفوضة: {r} | قيد المراجعة: {p}",
-        "account_tasks": "المهام:",
-        "account_withdrawals": "سجل السحب:",
-        "account_no_tasks": "لا توجد مهام بعد.",
-        "account_no_withdrawals": "لا توجد طلبات سحب.",
-        "status_pending": "قيد المراجعة",
-        "status_accepted": "مقبولة",
-        "status_rejected": "مرفوضة",
-        "wd_requested": "مطلوب",
-        "wd_paid": "مدفوع",
-        "wd_rejected": "مرفوض",
-        "rejected_reason": "تم رفض المهمة: {reason}. يمكنك الضغط على «إعادة المراجعة» من «حسابي».",
-    },
-    "en": {
-        "welcome": "Welcome! Let's set up your account step by step.",
-        "step": "Step {n}/4 — {name}",
-        "step_language": "Language",
-        "step_wallet": "Wallet",
-        "step_address": "Wallet address",
-        "step_terms": "Terms",
-        "language_hint": "Choose your language:",
-        "wallet_hint": "Choose the wallet you want to receive your earnings on:",
-        "address_hint": "Enter your wallet address (email or account number):",
-        "back": "Back",
-        "restart": "Restart",
-        "done_language": "Language saved.",
-        "done_wallet": "Wallet selected.",
-        "done_address": "Wallet address saved.",
-        "done_registration": "Registration complete.",
-        "language_done": "English selected. Choose your wallet:",
-        "wallet_done": "Enter your wallet address (email or account number):",
-        "terms": (
-            "Terms:\n"
-            "- AI-generated images are not accepted.\n"
-            "- Low-quality images are not accepted.\n"
-            "- Empty images are not accepted.\n"
-            "- Images are reviewed from the dashboard and may be rejected; use 'Recheck' to request another review.\n"
-            "- We send you images and you only write a description.\n"
-            "- Withdrawal is only available near $5.\n"
-            "Press 'Agree' to accept these terms."
-        ),
-        "menu": "Your account is ready. Choose:",
-        "upload_hint": "Send the image now for review.",
-        "caption_hint": "Write a description for this image:",
-        "withdraw_hint": "Enter amount in cents (e.g. 500 = $5):",
-        "balance": "Balance: {balance}$\nAccepted: {a}\nRejected: {r}\nPending: {p}\nReferrals: {ref}/{need}\nLink: {link}",
-        "submitted": "Task submitted for review.",
-        "accepted": "Task accepted, {amount}$ added to your balance.",
-        "rejected": "Task rejected. Use 'Recheck' from My account.",
-        "reopened": "Task reopened for review.",
-        "withdraw_done": "Withdrawal request recorded.",
-        "min_withdraw": "Minimum withdrawal is {amount}$.",
-        "no_balance": "Insufficient balance.",
-        "no_wallet": "Complete registration and choose a wallet first.",
-        "no_stock": "No stock images yet.",
-        "banned": "Your account is suspended.",
-        "cancel": "Cancelled.",
-        "stored": "Your message was saved to the inbox.",
-        "account_summary": "Accepted: {a} | Rejected: {r} | Pending: {p}",
-        "account_tasks": "Tasks:",
-        "account_withdrawals": "Withdrawal history:",
-        "account_no_tasks": "No tasks yet.",
-        "account_no_withdrawals": "No withdrawal requests.",
-        "status_pending": "pending",
-        "status_accepted": "accepted",
-        "status_rejected": "rejected",
-        "wd_requested": "requested",
-        "wd_paid": "paid",
-        "wd_rejected": "rejected",
-        "rejected_reason": "Task rejected: {reason}. Use 'Recheck' from My account.",
-    },
-}
+# مهلات أوسع: الشبكة قد تتذبذب، والتحديث الذي يضيع لا يُستعاد.
+CONNECT_TIMEOUT = 30
+READ_TIMEOUT = 30
+WRITE_TIMEOUT = 30
+POOL_TIMEOUT = 30
 
 
-def _lang(update: Update) -> str:
+class ResilientBot(ExtBot):
+    """يعيد إرسال الطلب عند انقطاع الشبكة حتى لا يضيع تفاعل المستخدم."""
+
+    MAX_ATTEMPTS = 3
+    BACKOFF_SECONDS = (2, 5)
+
+    async def _do_post(self, endpoint, data, **kwargs):
+        for attempt in range(self.MAX_ATTEMPTS):
+            try:
+                return await super()._do_post(endpoint=endpoint, data=data, **kwargs)
+            except (TimedOut, NetworkError) as error:
+                if attempt == self.MAX_ATTEMPTS - 1:
+                    raise
+                delay = self.BACKOFF_SECONDS[min(attempt, len(self.BACKOFF_SECONDS) - 1)]
+                log.warning(
+                    "انقطاع شبكة على %s — إعادة المحاولة بعد %ss (%s)", endpoint, delay, error
+                )
+                await asyncio.sleep(delay)
+
+
+def user_lang(update: Update) -> str:
+    """لغة المستخدم كما هي محفوظة في قاعدة البيانات."""
     user = store.get_user(update.effective_user.id)
-    return user["language"] if user and user["language"] in T else "ar"
+    return lang_of(user["language"] if user else None)
 
 
 def _text(update: Update, key: str, **kwargs) -> str:
-    return T[_lang(update)][key].format(**kwargs)
+    return tr(user_lang(update), key, **kwargs)
 
 
-def _nav_row(update, include_back: bool = True) -> list[InlineKeyboardButton]:
-    row = []
-    if include_back:
-        row.append(InlineKeyboardButton(_text(update, "back"), callback_data="nav:back"))
-    row.append(InlineKeyboardButton(_text(update, "restart"), callback_data="nav:restart"))
-    return row
+def _menu_screen(update: Update) -> tuple[str, InlineKeyboardMarkup]:
+    return ui.menu_screen(user_lang(update))
 
 
-def _step_message(update, number: int, name_key: str, hint_key: str) -> str:
-    title = _text(update, "step", n=number, name=_text(update, name_key))
-    return f"{title}\n\n{_text(update, hint_key)}"
-
-
-def _language_keyboard(update) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [
-            [InlineKeyboardButton("العربية", callback_data="lang:ar")],
-            [InlineKeyboardButton("English", callback_data="lang:en")],
-            _nav_row(update, include_back=False),
-        ]
+def _balance_screen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
+    user = store.get_user(update.effective_user.id)
+    summary = store.user_task_summary(update.effective_user.id)
+    return ui.balance_screen(
+        user_lang(update),
+        balance_cents=user["balance_cents"] if user else 0,
+        accepted=summary["accepted"],
+        rejected=summary["rejected"],
+        pending=summary["pending"],
+        referrals=user["referral_count"] if user else 0,
+        referrals_needed=REFERRALS_PER_REWARD,
+        wallet=(user["wallet_type"] or "—") if user else "—",
+        link=context_link(update, context),
     )
 
 
-def _wallet_keyboard(update, include_back: bool = True) -> InlineKeyboardMarkup:
-    rows = [
-        [InlineKeyboardButton(label, callback_data=f"wallet:{key}")]
-        for key, label in WALLETS.items()
-    ]
-    if include_back:
-        rows.append(_nav_row(update))
-    return InlineKeyboardMarkup(rows)
+def context_link(update: Update, context: ContextTypes.DEFAULT_TYPE) -> str:
+    """رابط الإحالة (يُبنى بلا سياق طلب)."""
+    return f"https://t.me/{context_username(context)}?start={update.effective_user.id}"
 
 
-def _address_keyboard(update) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([_nav_row(update)])
+def context_username(context: ContextTypes.DEFAULT_TYPE) -> str:
+    """اسم البوت كماعرفه تليجرام."""
+    return getattr(context.bot, "username", "") or ""
 
 
-def _terms_keyboard(update) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [
-            [InlineKeyboardButton("موافق / Agree", callback_data="agree")],
-            _nav_row(update),
-        ]
+def _account_screen(update: Update) -> tuple[str, InlineKeyboardMarkup]:
+    user = store.get_user(update.effective_user.id)
+    summary = store.user_task_summary(update.effective_user.id)
+    rows = store.list_tasks(limit=200)
+    tasks = [task for task in rows if task["user_id"] == update.effective_user.id][:10]
+    withdrawals = store.list_withdrawals(user_id=update.effective_user.id, limit=5)
+    return ui.account_screen(
+        user_lang(update),
+        balance_cents=user["balance_cents"] if user else 0,
+        accepted=summary["accepted"],
+        rejected=summary["rejected"],
+        pending=summary["pending"],
+        tasks=tasks,
+        withdrawals=withdrawals,
+        wallet=(user["wallet_type"] or "—") if user else "—",
     )
 
 
-def _menu_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton("إرسال صورة / Upload", callback_data="do_upload"),
-                InlineKeyboardButton("وصف صورة / Caption", callback_data="do_caption"),
-            ],
-            [
-                InlineKeyboardButton("حسابي / Account", callback_data="my_account"),
-                InlineKeyboardButton("رصيدي / Balance", callback_data="balance"),
-            ],
-            [InlineKeyboardButton("سحب / Withdraw", callback_data="do_withdraw")],
-        ]
+def _withdraw_screen(update: Update) -> tuple[str, InlineKeyboardMarkup]:
+    user = store.get_user(update.effective_user.id)
+    return ui.withdraw_screen(
+        user_lang(update),
+        balance_cents=user["balance_cents"] if user else 0,
+        minimum_cents=MIN_WITHDRAWAL_CENTS,
     )
 
 
-def is_owner(update: Update) -> bool:
-    user = update.effective_user
-    return bool(user and user.id in OWNER_IDS)
+async def render(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    screen: tuple[str, InlineKeyboardMarkup],
+    scope: str = "menu",
+) -> None:
+    """يعرض شاشة.
+
+    `scope="wizard"`: يحرّر رسالة المعالج نفسها فيختفي ما قبلها.
+    `scope="menu"`: يحرّر الرسالة التي تحمل الزر المضغوط (شاشات القائمة).
+    """
+    text, keyboard = screen
+    query = update.callback_query
+
+    if scope == "wizard":
+        wizard_id = context.user_data.get("wizard_message_id")
+        if wizard_id:
+            try:
+                await context.bot.edit_message_text(
+                    chat_id=update.effective_chat.id,
+                    message_id=wizard_id,
+                    text=text,
+                    reply_markup=keyboard,
+                )
+                if query is not None:
+                    await query.answer()
+                return
+            except BadRequest:
+                pass
+
+    if query is not None:
+        try:
+            await query.edit_message_text(text, reply_markup=keyboard)
+        except BadRequest:
+            message = query.message
+            if message is not None and getattr(message, "caption", None) is not None:
+                try:
+                    await query.edit_message_caption(text, reply_markup=keyboard)
+                except BadRequest:
+                    sent = await message.reply_text(text, reply_markup=keyboard)
+                    return sent.message_id
+            else:
+                sent = await message.reply_text(text, reply_markup=keyboard)
+                return sent.message_id
+        finally:
+            await query.answer()
+        return None
+    sent = await update.message.reply_text(text, reply_markup=keyboard)
+    return sent.message_id
 
 
-async def require_owner(update: Update) -> bool:
-    if is_owner(update):
-        return True
-    await update.message.reply_text("هذا الأمر مخصص للمالك فقط.")
-    return False
+async def render_wizard(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, screen: tuple[str, InlineKeyboardMarkup]
+) -> None:
+    """يرسم شاشة المعالج على الرسالة نفسها ويثبّت معرّفها."""
+    text, keyboard = screen
+    wizard_id = context.user_data.get("wizard_message_id")
+    if wizard_id:
+        try:
+            await context.bot.edit_message_text(
+                chat_id=update.effective_chat.id,
+                message_id=wizard_id,
+                text=text,
+                reply_markup=keyboard,
+            )
+            if update.callback_query is not None:
+                await update.callback_query.answer()
+            return
+        except BadRequest:
+            pass
+    if update.message is None:
+        # تحديث بزر بلا رسالة معالج معروفة: نحرّر الرسالة التي تحمل الزر.
+        await render(update, context, screen)
+        return
+    sent = await update.message.reply_text(text, reply_markup=keyboard)
+    context.user_data["wizard_message_id"] = sent.message_id
+
+
+# ---- التسجيل --------------------------------------------------------------
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -249,79 +229,92 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
             referred_by = candidate
     store.register_user(user.id, user.username, referred_by)
     current = store.get_user(user.id)
+    lang = lang_of(current["language"] if current else None)
     if current and current["banned"]:
-        await update.message.reply_text(_text(update, "banned"))
+        await update.message.reply_text(tr(lang, "banned"))
         return ConversationHandler.END
     if current and current["consent_at"]:
-        await _show_menu(update, context)
+        sent_id = await render(update, context, _menu_screen(update))
+        if sent_id:
+            context.user_data["wizard_message_id"] = sent_id
         return MENU
-    keyboard = InlineKeyboardMarkup(
-        [[InlineKeyboardButton("ابدأ / Start", callback_data="begin")]]
-    )
-    await update.message.reply_text("اضغط «ابدأ» للبدء.", reply_markup=keyboard)
-    return LANGUAGE
+    text, keyboard = ui.start_screen(lang)
+    sent = await update.message.reply_text(text, reply_markup=keyboard)
+    context.user_data["wizard_message_id"] = sent.message_id
+    return START
 
 
 async def begin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    query = update.callback_query
-    await query.answer()
-    await query.edit_message_text(_text(update, "welcome"))
-    await query.message.reply_text(
-        "العربية / English",
-        reply_markup=InlineKeyboardMarkup(
-            [
-                [InlineKeyboardButton("العربية", callback_data="lang:ar")],
-                [InlineKeyboardButton("English", callback_data="lang:en")],
-            ]
-        ),
-    )
+    """زر «ابدأ» → شاشة اللغة."""
+    await render_wizard(update, context, ui.language_screen(user_lang(update)))
     return LANGUAGE
 
 
 async def set_language(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    query = update.callback_query
-    await query.answer()
-    language = query.data.split(":", 1)[1]
+    """اختيار اللغة → شاشة المحفظة."""
+    language = update.callback_query.data.split(":", 1)[1]
+    store.register_user(update.effective_user.id, update.effective_user.username)
     store.set_language(update.effective_user.id, language)
-    await query.edit_message_text(_text(update, "language_done"), reply_markup=_wallet_keyboard())
+    await render_wizard(update, context, ui.wallet_screen(language))
     return WALLET
 
 
 async def choose_wallet(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    query = update.callback_query
-    await query.answer()
-    wallet = query.data.split(":", 1)[1]
-    if wallet not in WALLETS:
+    """اختيار المحفظة → شاشة العنوان."""
+    wallet = update.callback_query.data.split(":", 1)[1]
+    if wallet not in {key for key, _, _ in ui.WALLETS}:
         return WALLET
     context.user_data["wallet_type"] = wallet
-    await query.edit_message_text(_text(update, "wallet_done"))
+    await render_wizard(update, context, ui.address_screen(user_lang(update)))
     return WALLET_ADDRESS
 
 
 async def save_wallet_address(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """كتابة العنوان → شاشة الشروط (على رسالة المعالج نفسها)."""
     address = (update.message.text or "").strip()
     if not address:
-        await update.message.reply_text(_text(update, "wallet_done"))
+        await update.message.reply_text(_text(update, "address_hint"))
         return WALLET_ADDRESS
     store.set_wallet(update.effective_user.id, context.user_data.get("wallet_type", ""), address)
-    keyboard = InlineKeyboardMarkup(
-        [[InlineKeyboardButton("موافق / Agree", callback_data="agree")]]
-    )
-    await update.message.reply_text(_text(update, "terms"), reply_markup=keyboard)
+    await render_wizard(update, context, ui.terms_screen(user_lang(update)))
     return TERMS
 
 
 async def agree(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    query = update.callback_query
-    await query.answer()
+    """قبول الشروط → القائمة الرئيسية."""
     store.complete_onboarding(update.effective_user.id)
-    await query.edit_message_text(_text(update, "menu"), reply_markup=_menu_keyboard())
+    await render_wizard(update, context, _menu_screen(update))
     return MENU
 
 
-async def _show_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    target = update.callback_query.message if update.callback_query else update.message
-    await target.reply_text(_text(update, "menu"), reply_markup=_menu_keyboard())
+async def go_back(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """زر الرجوع: يعود إلى الشاشة المطلوبة ويعيد رسمها."""
+    target = update.callback_query.data.split(":", 1)[1]
+    screens = {
+        "language": (LANGUAGE, lambda: ui.language_screen(user_lang(update))),
+        "wallet": (WALLET, lambda: ui.wallet_screen(user_lang(update))),
+        "address": (WALLET_ADDRESS, lambda: ui.address_screen(user_lang(update))),
+        "terms": (TERMS, lambda: ui.terms_screen(user_lang(update))),
+        "menu": (MENU, lambda: _menu_screen(update)),
+    }
+    if target not in screens:
+        await update.callback_query.answer()
+        return ConversationHandler.END
+    state, builder = screens[target]
+    if target == "menu":
+        await render(update, context, builder())
+    else:
+        await render_wizard(update, context, builder())
+    return state
+
+
+async def cancel_flow(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """إلغاء أي خطوة جارية."""
+    await render_wizard(update, context, ui.cancelled_screen(user_lang(update)))
+    return START
+
+
+# ---- القائمة والYgentry subsidiary ----------------------------------------
 
 
 async def menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -329,48 +322,69 @@ async def menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     if not user or not user["consent_at"]:
         await update.message.reply_text(_text(update, "no_wallet"))
         return ConversationHandler.END
-    await _show_menu(update, context)
+    await render(update, context, _menu_screen(update))
     return MENU
 
 
-async def do_upload(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    query = update.callback_query
-    await query.answer()
-    user = store.get_user(update.effective_user.id)
-    if user and user["banned"]:
-        await query.edit_message_text(_text(update, "banned"))
-        return ConversationHandler.END
-    await query.edit_message_text(_text(update, "upload_hint"))
+async def open_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """زر «القائمة» في الشاشات الفرعية."""
+    await render(update, context, _menu_screen(update))
     return MENU
 
 
-async def do_caption(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    query = update.callback_query
-    await query.answer()
-    user = store.get_user(update.effective_user.id)
-    if user and user["banned"]:
-        await query.edit_message_text(_text(update, "banned"))
-        return ConversationHandler.END
+async def act_upload(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    await render(update, context, ui.upload_screen(user_lang(update)))
+    return MENU
+
+
+async def act_caption(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     images = store.list_stock(active_only=True)
     if not images:
-        await query.edit_message_text(_text(update, "no_stock"))
+        await render(update, context, ui.caption_screen(user_lang(update)))
+        await update.callback_query.message.reply_text(_text(update, "no_stock"))
         return MENU
     image = images[0]
     context.user_data["caption_stock_id"] = image["id"]
     with open(image["file_path"], "rb") as photo:
-        await query.message.reply_photo(photo=photo, caption=_text(update, "caption_hint"))
+        await update.callback_query.message.reply_photo(
+            photo=photo,
+            caption=tr(user_lang(update), "caption_body"),
+            reply_markup=InlineKeyboardMarkup(
+                [[InlineKeyboardButton(f"✖️ {tr(user_lang(update), 'btn_cancel')}", callback_data="cancel")]]
+            ),
+        )
     return AWAIT_CAPTION
 
 
+async def act_balance(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    await render(update, context, _balance_screen(update, context))
+    return MENU
+
+
+async def act_account(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    await render(update, context, _account_screen(update))
+    return MENU
+
+
+async def act_withdraw(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    await render(update, context, _withdraw_screen(update))
+    return AWAIT_WITHDRAW
+
+
+async def share_link(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """زر «مشاركة رابط الدعوة» يفتح نافذة المشاركة."""
+    bot_username = context_username(context)
+    link = f"https://t.me/{bot_username}?start={update.effective_user.id}"
+    share = f"https://t.me/share/url?url={link}&text={_text(update, 'share_prompt')}"
+    await update.callback_query.answer(url=share, cache_time=0)
+    return MENU
+
+
 async def save_caption(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    user = store.get_user(update.effective_user.id)
-    if user and user["banned"]:
-        await update.message.reply_text(_text(update, "banned"))
-        return ConversationHandler.END
     description = (update.message.text or "").strip()
     stock_id = context.user_data.pop("caption_stock_id", None)
     if not stock_id or not description:
-        await update.message.reply_text(_text(update, "caption_hint"))
+        await update.message.reply_text(_text(update, "caption_body"))
         return AWAIT_CAPTION
     store.create_task(
         user_id=update.effective_user.id,
@@ -378,7 +392,7 @@ async def save_caption(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
         stock_id=stock_id,
         description=description,
     )
-    await update.message.reply_text(_text(update, "submitted"), reply_markup=_menu_keyboard())
+    await update.message.reply_text(_text(update, "submitted"))
     return MENU
 
 
@@ -413,121 +427,16 @@ async def on_photo_upload(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     await update.message.reply_text(_text(update, "submitted"))
 
 
-async def show_balance(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    target = update.callback_query.message if update.callback_query else update.message
-    if update.callback_query:
-        await update.callback_query.answer()
-    user = store.get_user(update.effective_user.id)
-    me = await context.bot.get_me()
-    link = f"https://t.me/{me.username}?start={update.effective_user.id}"
-    summary = store.user_task_summary(update.effective_user.id)
-    await target.reply_text(
-        _text(
-            update,
-            "balance",
-            balance=f"{user['balance_cents'] / 100:.2f}" if user else "0.00",
-            a=summary["accepted"],
-            r=summary["rejected"],
-            p=summary["pending"],
-            ref=user["referral_count"] if user else 0,
-            need=REFERRALS_PER_REWARD,
-            link=link,
-        ),
-        reply_markup=_menu_keyboard(),
-    )
-    return MENU
-
-
-async def my_account(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    target = update.callback_query.message if update.callback_query else update.message
-    if update.callback_query:
-        await update.callback_query.answer()
-    user = store.get_user(update.effective_user.id)
-    summary = store.user_task_summary(update.effective_user.id)
-    rows = store.list_tasks(limit=200)
-    mine = [t for t in rows if t["user_id"] == update.effective_user.id][:10]
-    withdrawals = store.list_withdrawals(user_id=update.effective_user.id, limit=5)
-
-    status_key = {
-        "pending": "status_pending",
-        "accepted": "status_accepted",
-        "rejected": "status_rejected",
-    }
-    lines = []
-    for task in mine:
-        label = _text(update, status_key.get(task["status"], "status_pending"))
-        line = f"{task['id'][:8]} — {label} — {task['kind']}"
-        if task["status"] == "rejected" and task["reviewer_note"]:
-            line += f" — {task['reviewer_note']}"
-        lines.append(line)
-
-    wd_key = {
-        "requested": "wd_requested",
-        "paid": "wd_paid",
-        "rejected": "wd_rejected",
-    }
-    wd_lines = [
-        f"#{w['id']} — {w['amount_cents'] / 100:.2f}$ — {_text(update, wd_key.get(w['status'], 'wd_requested'))}"
-        for w in withdrawals
-    ]
-
-    keyboard_buttons = [
-        [
-            InlineKeyboardButton(
-                f"إعادة المراجعة / Recheck {t['id'][:8]}",
-                callback_data=f"recheck:{t['id']}",
-            )
-        ]
-        for t in mine
-        if t["status"] == "rejected"
-    ]
-    keyboard_buttons.append([InlineKeyboardButton("القائمة / Menu", callback_data="back_menu")])
-
-    body = (
-        (f"الرصيد / Balance: {user['balance_cents'] / 100:.2f}$\n" if user else "")
-        + _text(update, "account_summary", a=summary["accepted"], r=summary["rejected"], p=summary["pending"])
-        + "\n\n"
-        + _text(update, "account_tasks")
-        + "\n"
-        + ("\n".join(lines) if lines else _text(update, "account_no_tasks"))
-        + "\n\n"
-        + _text(update, "account_withdrawals")
-        + "\n"
-        + ("\n".join(wd_lines) if wd_lines else _text(update, "account_no_withdrawals"))
-    )
-    await target.reply_text(body, reply_markup=InlineKeyboardMarkup(keyboard_buttons))
-    return MENU
-
-
 async def recheck(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    query = update.callback_query
-    await query.answer()
-    task_id = query.data.split(":", 1)[1]
+    """طلب إعادة مراجعة مهمة مرفوضة."""
+    task_id = update.callback_query.data.split(":", 1)[1]
     task = store.get_task(task_id)
     if not task or task["user_id"] != update.effective_user.id or task["status"] != "rejected":
-        await query.edit_message_text("لا يمكن إعادة مراجعة هذه المهمة.")
+        await update.callback_query.answer()
         return MENU
     store.reopen_task(task_id)
-    await query.edit_message_text(_text(update, "reopened"), reply_markup=_menu_keyboard())
+    await render(update, context, _account_screen(update))
     return MENU
-
-
-async def back_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    query = update.callback_query
-    await query.answer()
-    await query.edit_message_text(_text(update, "menu"), reply_markup=_menu_keyboard())
-    return MENU
-
-
-async def do_withdraw(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    query = update.callback_query
-    await query.answer()
-    user = store.get_user(update.effective_user.id)
-    if user and user["banned"]:
-        await query.edit_message_text(_text(update, "banned"))
-        return ConversationHandler.END
-    await query.edit_message_text(_text(update, "withdraw_hint"))
-    return AWAIT_WITHDRAW
 
 
 async def withdraw_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -538,7 +447,7 @@ async def withdraw_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if context.args and context.args[0].lstrip("-").isdigit():
         context.user_data["withdraw_amount"] = int(context.args[0])
         return await save_withdraw(update, context)
-    await update.message.reply_text(_text(update, "withdraw_hint"))
+    await render(update, context, _withdraw_screen(update))
     return AWAIT_WITHDRAW
 
 
@@ -547,13 +456,10 @@ async def save_withdraw(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     amount = context.user_data.pop("withdraw_amount", None)
     if amount is None:
         if not raw.lstrip("-").isdigit():
-            await update.message.reply_text(_text(update, "withdraw_hint"))
+            await update.message.reply_text(_text(update, "invalid_number"))
             return AWAIT_WITHDRAW
         amount = int(raw)
     user = store.get_user(update.effective_user.id)
-    if user and user["banned"]:
-        await update.message.reply_text(_text(update, "banned"))
-        return ConversationHandler.END
     if not user or not user["wallet_address"]:
         await update.message.reply_text(_text(update, "no_wallet"))
         return MENU
@@ -568,16 +474,24 @@ async def save_withdraw(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     store.create_withdrawal(
         user["telegram_id"], amount, user["wallet_type"] or "", user["wallet_address"] or ""
     )
-    await update.message.reply_text(_text(update, "withdraw_done"), reply_markup=_menu_keyboard())
+    await update.message.reply_text(_text(update, "withdraw_done"))
     return MENU
 
 
-async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    await update.message.reply_text(_text(update, "cancel"))
-    return ConversationHandler.END
-
-
 # ---- أوامر المالك والوارد العام --------------------------------------------
+
+
+def is_owner(update: Update) -> bool:
+    user = update.effective_user
+    return bool(user and user.id in OWNER_IDS)
+
+
+async def require_owner(update: Update) -> bool:
+    if is_owner(update):
+        return True
+    await update.message.reply_text("هذا الأمر مخصص للمالك فقط.")
+    return False
+
 
 async def myid(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text(f"معرّف محادثتك: {update.effective_chat.id}")
@@ -649,6 +563,7 @@ def simple_command(action: str):
             return
         store.add_command(message["id"], message["source"], action)
         await update.message.reply_text(f"أُضيف الأمر {action} إلى قائمة التنفيذ.")
+
     return handler
 
 
@@ -721,8 +636,48 @@ async def process_commands(context: ContextTypes.DEFAULT_TYPE) -> None:
             store.finish_command(command["id"], False, str(exc))
 
 
+async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """يسجّل أي فشل بدل ابتلاعه بصمت."""
+    log.error("فشل معالجة تحديث: %s", context.error, exc_info=context.error)
+
+
 def build_application():
-    application = ApplicationBuilder().token(BOT_TOKEN).build()
+    request = HTTPXRequest(
+        connect_timeout=CONNECT_TIMEOUT,
+        read_timeout=READ_TIMEOUT,
+        write_timeout=WRITE_TIMEOUT,
+        pool_timeout=POOL_TIMEOUT,
+    )
+    get_updates_request = HTTPXRequest(
+        connect_timeout=CONNECT_TIMEOUT,
+        read_timeout=READ_TIMEOUT + 15,
+        write_timeout=WRITE_TIMEOUT,
+        pool_timeout=POOL_TIMEOUT,
+    )
+    bot = ResilientBot(token=BOT_TOKEN, request=request, get_updates_request=get_updates_request)
+    application = ApplicationBuilder().bot(bot).build()
+
+    # أزرار مشتركة تعمل في كل الشاشات: الرجوع والإلغاء والعودة للقائمة.
+    common_handlers = [
+        CallbackQueryHandler(go_back, pattern="^back:"),
+        CallbackQueryHandler(cancel_flow, pattern="^cancel$"),
+        CallbackQueryHandler(open_menu, pattern="^menu$"),
+    ]
+    wizard_handlers = common_handlers + [
+        CallbackQueryHandler(begin, pattern="^start$"),
+        CallbackQueryHandler(set_language, pattern="^lang:"),
+        CallbackQueryHandler(choose_wallet, pattern="^wallet:"),
+        CallbackQueryHandler(agree, pattern="^agree$"),
+    ]
+    menu_handlers = common_handlers + [
+        CallbackQueryHandler(act_upload, pattern="^act:upload$"),
+        CallbackQueryHandler(act_caption, pattern="^act:caption$"),
+        CallbackQueryHandler(act_balance, pattern="^act:balance$"),
+        CallbackQueryHandler(act_account, pattern="^act:account$"),
+        CallbackQueryHandler(act_withdraw, pattern="^act:withdraw$"),
+        CallbackQueryHandler(share_link, pattern="^share$"),
+        CallbackQueryHandler(recheck, pattern="^recheck:"),
+    ]
 
     conversation = ConversationHandler(
         # allow_reentry=True يجعل نقاط الدخول تُفحص أولاً، فتعمل أوامر المستخدم
@@ -730,31 +685,23 @@ def build_application():
         entry_points=[
             CommandHandler("start", start),
             CommandHandler("menu", menu),
-            CommandHandler("balance", show_balance),
-            CommandHandler("account", my_account),
+            CommandHandler("balance", act_balance),
+            CommandHandler("account", act_account),
             CommandHandler("withdraw", withdraw_command),
-            CommandHandler("cancel", cancel),
+            CommandHandler("cancel", cancel_flow),
         ],
         states={
-            LANGUAGE: [
-                CallbackQueryHandler(begin, pattern="^begin$"),
-                CallbackQueryHandler(set_language, pattern="^lang:"),
-            ],
-            WALLET: [CallbackQueryHandler(choose_wallet, pattern="^wallet:")],
-            WALLET_ADDRESS: [MessageHandler(filters.TEXT & ~filters.COMMAND, save_wallet_address)],
-            TERMS: [CallbackQueryHandler(agree, pattern="^agree$")],
-            MENU: [
-                CallbackQueryHandler(do_upload, pattern="^do_upload$"),
-                CallbackQueryHandler(do_caption, pattern="^do_caption$"),
-                CallbackQueryHandler(show_balance, pattern="^balance$"),
-                CallbackQueryHandler(my_account, pattern="^my_account$"),
-                CallbackQueryHandler(recheck, pattern="^recheck:"),
-                CallbackQueryHandler(back_menu, pattern="^back_menu$"),
-                CallbackQueryHandler(do_withdraw, pattern="^do_withdraw$"),
-                MessageHandler(filters.PHOTO, on_photo_upload),
-            ],
-            AWAIT_CAPTION: [MessageHandler(filters.TEXT & ~filters.COMMAND, save_caption)],
-            AWAIT_WITHDRAW: [MessageHandler(filters.TEXT & ~filters.COMMAND, save_withdraw)],
+            START: wizard_handlers,
+            LANGUAGE: wizard_handlers,
+            WALLET: wizard_handlers,
+            WALLET_ADDRESS: wizard_handlers
+            + [MessageHandler(filters.TEXT & ~filters.COMMAND, save_wallet_address)],
+            TERMS: wizard_handlers,
+            MENU: menu_handlers + [MessageHandler(filters.PHOTO, on_photo_upload)],
+            AWAIT_CAPTION: common_handlers
+            + [MessageHandler(filters.TEXT & ~filters.COMMAND, save_caption)],
+            AWAIT_WITHDRAW: common_handlers
+            + [MessageHandler(filters.TEXT & ~filters.COMMAND, save_withdraw)],
         },
         fallbacks=[],
         allow_reentry=True,
@@ -769,13 +716,14 @@ def build_application():
     application.add_handler(CommandHandler("save", simple_command("save")))
     application.add_handler(CommandHandler("forward", simple_command("forward")))
     application.add_handler(CommandHandler("delete", simple_command("delete")))
+    application.add_error_handler(on_error)
     application.job_queue.run_repeating(process_commands, interval=2, first=1)
     return application
 
 
 def main() -> None:
     if not BOT_TOKEN:
-        raise SystemExit("أضف BOT_TOKEN إلى ملف .env أولاً.")
+        raise SystemExit("أضف BOT_TOKEN إلى .env أولاً.")
     build_application().run_polling()
 
 
