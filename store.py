@@ -224,6 +224,48 @@ def init() -> None:
             )
             """
         )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS chat_state (
+                telegram_id INTEGER PRIMARY KEY,
+                payload TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+
+
+# ---- حالة محادثة المستخدم (تنظيف الرسائل) --------------------------------
+
+
+def get_chat_state(telegram_id: int) -> dict:
+    """حالة المحادثة المحفوظة: رسائل البوت التي يجب حذفها + رسالة اللوحة."""
+    with connect() as connection:
+        row = connection.execute(
+            "SELECT payload FROM chat_state WHERE telegram_id = ?", (telegram_id,)
+        ).fetchone()
+    if row is None:
+        return {}
+    try:
+        payload = json.loads(row["payload"])
+    except (TypeError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def set_chat_state(telegram_id: int, payload: dict) -> None:
+    """يحفظ حالة المحادثة حتى يبقى التنظيف يعمل بعد إعادة تشغيل البوت."""
+    with connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO chat_state (telegram_id, payload, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(telegram_id) DO UPDATE SET
+                payload = excluded.payload,
+                updated_at = excluded.updated_at
+            """,
+            (telegram_id, json.dumps(payload, ensure_ascii=False), _now()),
+        )
 
 
 # ---- صندوق الوارد والأوامر -------------------------------------------------

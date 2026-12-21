@@ -170,8 +170,9 @@ def test_quick_button_clears_previous_messages():
     chat = Chat()
     context = FakeContext(chat)
     old = FakeMessage(chat, "شاشة قديمة")
-    bot_adapter.track_message(context, old.message_id)
-    context.user_data["keyboard_signature"] = "keyboard:ar"
+    store.set_chat_state(4242, {"keyboard_signature": "keyboard:ar"})
+    update = FakeUpdate(chat, message=FakeMessage(chat, "نص", bot=False))
+    bot_adapter.track_message(update, context, old.message_id)
 
     state = press("🏠 القائمة", chat, context)
 
@@ -185,7 +186,7 @@ def test_consecutive_quick_buttons_keep_one_screen():
     register_user()
     chat = Chat()
     context = FakeContext(chat)
-    context.user_data["keyboard_signature"] = "keyboard:ar"
+    store.set_chat_state(4242, {"keyboard_signature": "keyboard:ar"})
 
     press("💰 رصيدي", chat, context)
     press("👤 حسابي", chat, context)
@@ -200,7 +201,7 @@ def test_quick_button_cancels_a_pending_step():
     register_user()
     chat = Chat()
     context = FakeContext(chat)
-    context.user_data["keyboard_signature"] = "keyboard:ar"
+    store.set_chat_state(4242, {"keyboard_signature": "keyboard:ar"})
     context.user_data["caption_stock_id"] = 7
     context.user_data["withdraw_amount"] = 500
 
@@ -237,7 +238,7 @@ def test_each_quick_button_opens_its_own_screen(label, expected):
     register_user()
     chat = Chat()
     context = FakeContext(chat)
-    context.user_data["keyboard_signature"] = "keyboard:ar"
+    store.set_chat_state(4242, {"keyboard_signature": "keyboard:ar"})
 
     press(label, chat, context)
 
@@ -268,7 +269,7 @@ def test_the_keyboard_message_is_never_deleted():
     update = FakeUpdate(chat, message=FakeMessage(chat, "/start", bot=False))
 
     run(bot_adapter.start(update, context))
-    anchor = context.user_data.get("keyboard_message_id")
+    anchor = store.get_chat_state(4242).get("keyboard")
     assert anchor
 
     press("💰 رصيدي", chat, context)
@@ -298,7 +299,7 @@ def test_tracked_messages_are_cleared_on_the_next_screen():
     context = FakeContext(chat)
     update = FakeUpdate(chat, message=FakeMessage(chat, "نص", bot=False))
     first = FakeMessage(chat, "الشاشة الأولى")
-    bot_adapter.track_message(context, first.message_id)
+    bot_adapter.track_message(update, context, first.message_id)
 
     run(bot_adapter.render(update, context, ui.menu_screen("ar")))
 

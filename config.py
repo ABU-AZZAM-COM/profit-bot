@@ -32,7 +32,6 @@ PHOTO_REWARD_CENTS = max(0, _int_setting("PHOTO_REWARD_CENTS", 25))
 CAPTION_REWARD_CENTS = max(0, _int_setting("CAPTION_REWARD_CENTS", 10))
 REFERRAL_REWARD_CENTS = max(0, _int_setting("REFERRAL_REWARD_CENTS", 100))
 REFERRALS_PER_REWARD = max(1, _int_setting("REFERRALS_PER_REWARD", 3))
-MIN_WITHDRAWAL_CENTS = max(0, _int_setting("MIN_WITHDRAWAL_CENTS", 500))
 
 # مسارات قابلة للتجاوز حتى تعمل الاختبارات على قاعدة ووسائط مؤقتة.
 DB_PATH = Path(os.getenv("HUB_DB_PATH") or (BASE_DIR / "hub.db"))

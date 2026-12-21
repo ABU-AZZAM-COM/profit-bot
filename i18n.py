@@ -202,7 +202,7 @@ T: dict[str, dict[str, str]] = {
         "submitted": "تم إرسال المهمة للمراجعة.",
         "submitted_points": "📤 تم إرسال الصورة — {points} متوقعة ({money}$). ستُضاف لرصيدك بعد المراجعة.",
         "photo_received": (
-            "🧠 صورتك قيد المراجعة من قبل الذكاء الاصطناعي.\n"
+            "🧠 صورتك قيد المراجعة عبر الذكاء الاصطناعي فقط.\n"
             "قد يتأخر الرد بسبب وصول ملايين الصور من حول العالم يومياً.\n"
             "شكراً لانتظارك."
         ),
@@ -429,7 +429,7 @@ T: dict[str, dict[str, str]] = {
         "submitted": "Task submitted for review.",
         "submitted_points": "📤 Your photo was sent — {points} expected ({money}$). It will be added to your balance after the review.",
         "photo_received": (
-            "🧠 Your photo is being reviewed by the AI.\n"
+            "🧠 Your photo is being reviewed by AI only.\n"
             "The reply may take a while as millions of photos arrive from around the world every day.\n"
             "Thank you for your patience."
         ),

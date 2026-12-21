@@ -16,17 +16,20 @@ OWNER_IDS=معرّف_حسابك_بالأرقام
 FORWARD_CHAT_ID=معرّف_المحادثة_للتحويل
 DASHBOARD_PORT=8000
 PYROGRAM_SESSION_STRING=
-PHOTO_REWARD_CENTS=25
-CAPTION_REWARD_CENTS=10
-REFERRAL_REWARD_CENTS=100
+POINTS_PER_DOLLAR=45
+CAPTION_POINTS=5
 REFERRALS_PER_REWARD=3
 MIN_WITHDRAWAL_CENTS=500
+DAILY_MIN_IMAGES=3
+DAILY_PENALTY_PERCENT=35
+WRONG_CATEGORY_PENALTY_CENTS=2000
 ```
 
 - `BOT_TOKEN` من BotFather. بدونه لا يعمل بوت الهاتف. يمكن إنشاؤه تلقائياً بـ `python create_bot.py`.
 - `OWNER_IDS` هو معرّف حسابك الشخصي بالأرقام. يمكن الحصول عليه من الجلسة المحفوظة أو بإرسال `/myid` للبوت.
-- المكافآت بالسنتات: `PHOTO_REWARD_CENTS` للصورة المقبولة، `CAPTION_REWARD_CENTS` للوصف،
-  `REFERRAL_REWARD_CENTS` لكل `REFERRALS_PER_REWARD` مشتركين، و`MIN_WITHDRAWAL_CENTS` حد السحب.
+- نظام النقاط: `POINTS_PER_DOLLAR` يحوّل النقاط إلى مبلغ بالسنتات عند القبول، و`CAPTION_POINTS` نقاط مهمة الوصف،
+  و`MIN_WITHDRAWAL_CENTS` حد السحب، و`REFERRALS_PER_REWARD` عدد الإحالات المطلوبة لمكافأة الإحالة.
+  المكافآت القديمة بالسنتات (`PHOTO_REWARD_CENTS` و`CAPTION_REWARD_CENTS` و`REFERRAL_REWARD_CENTS`) تُستخدم فقط احتياطياً حين تكون نقاط المهمة صفراً.
 - اختيارية للاختبارات فقط: `HUB_DB_PATH` و`HUB_MEDIA_DIR` يوجّهان القاعدة والوسائط إلى مسار مؤقت.
 - `PYROGRAM_SESSION_STRING` اختيارية محليًا؛ عند ضبطها تستخدم جلسة Pyrogram من متغير البيئة بدل ملف `profit_user.session`. تعامل معها ككلمة مرور للحساب الشخصي.
 
@@ -74,7 +77,7 @@ python -m pytest
 
 ## استضافة تجريبية
 
-يوفر `render.yaml` Blueprint لخدمة Render Free بنقطة صحة عامة `/health` فقط؛ لوحة الإدارة تبقى محلية ولا تُنشر. راجع [DEPLOY_RENDER.md](DEPLOY_RENDER.md) للحصة المشتركة مع خدمات Workspace، وفقدان البيانات على القرص المؤقت، وإعداد الأسرار والمراقبة اليدوية قبل أي نشر. هذا الإعداد تجريبي ولا يناسب الأرصدة أو الاعتمادات الحقيقية دون تخزين دائم ونسخ احتياطي.
+يوفر `render.yaml` Blueprint لخدمة Render Free. لوحة الإدارة تبقى محلية ولا تُنشر. للبقاء: `render_service.py` يعيد تشغيل أي عامل يتوقف خلال 2–30 ثانية، و`.github/workflows/keepalive.yml` يطلب `/ping` كل 5 دقائق لمنع نوم الخدمة (اضبط متغير المستودع `PROFIT_BOT_URL`). `/health` للفحص فقط. راجع [DEPLOY_RENDER.md](DEPLOY_RENDER.md) للحصة المشتركة مع خدمات Workspace، وفقدان البيانات على القرص المؤقت، وإعداد الأسرار قبل أي نشر. هذا الإعداد تجريبي ولا يناسب الأرصدة أو الاعتمادات الحقيقية دون تخزين دائم ونسخ احتياطي.
 
 ## نظام النقاط وأنواع الصور
 
@@ -224,5 +227,5 @@ python -m pytest
 - اللوحة على `127.0.0.1` فقط. `.env`, `hub.db`, `media/`, `profit_user.session`, `session_string.txt`, `tdlib_db/`, `tdlib_files/` مستبعدة من Git.
 - **صمود الشبكة**: مهلات الطلبات 30 ثانية، و`ResilientBot` يعيد إرسال الطلب عند انقطاع الشبكة (3 محاولات) حتى لا يضيع تفاعل المستخدم، مع `error handler` يسجّل أي فشل بدل ابتلاعه بصمت.
 - الرصيد داخلي وتجريبي؛ لا يوجد تحويل مالي حقيقي حتى تربط مزود دفع لاحقاً.
-- لا أدّعي كشف الذكاء الاصطناعي آلياً؛ المراجعة النهائية بشرية من اللوحة.
+- تُخبر رسالة البوت المستخدم أن التحقق يتم عبر الذكاء الاصطناعي فقط؛ أما القرار الفعلي في اللوحة فيبقى بيد صاحب البوت.
 - استخدام Telegram API مراقَب؛ لا تستخدمه للإزعاج أو تزوير المشاهدات.

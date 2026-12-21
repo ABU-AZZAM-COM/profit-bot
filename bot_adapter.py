@@ -118,13 +118,46 @@ def _text(update: Update, key: str, **kwargs) -> str:
 MAX_TRACKED_MESSAGES = 12
 
 
-def track_message(context: ContextTypes.DEFAULT_TYPE, message_id: int | None) -> None:
+def _chat_state(update: Update | None, context: ContextTypes.DEFAULT_TYPE) -> dict:
+    """حالة المحادثة: رسائل البوت التي تُحذف + رسالة اللوحة السريعة.
+
+    تُحفظ في قاعدة البيانات حتى يبقى تنظيف المحادثة يعمل بعد إعادة تشغيل البوت.
+    """
+    state = context.user_data.get("chat_state")
+    if state is None:
+        user_id = None
+        if update is not None and getattr(update, "effective_user", None) is not None:
+            user_id = update.effective_user.id
+        if user_id is None:
+            user_id = context.user_data.get("bot_user_id")
+        if user_id is not None:
+            context.user_data["bot_user_id"] = user_id
+            state = store.get_chat_state(user_id) or {}
+        else:
+            state = {}
+        context.user_data["chat_state"] = state
+    return state
+
+
+def _save_chat_state(context: ContextTypes.DEFAULT_TYPE, state: dict) -> None:
+    context.user_data["chat_state"] = state
+    user_id = context.user_data.get("bot_user_id")
+    if user_id is None:
+        return
+    store.set_chat_state(user_id, state)
+
+
+def track_message(
+    update: Update | None, context: ContextTypes.DEFAULT_TYPE, message_id: int | None
+) -> None:
     """يحفظ معرّف رسالة البوت حتى يمكن حذفها عند تنظيف المحادثة."""
     if not message_id:
         return
-    ids = [mid for mid in context.user_data.get("bot_messages", []) if mid != message_id]
+    state = _chat_state(update, context)
+    ids = [mid for mid in state.get("messages", []) if mid != message_id]
     ids.append(message_id)
-    context.user_data["bot_messages"] = ids[-MAX_TRACKED_MESSAGES:]
+    state["messages"] = ids[-MAX_TRACKED_MESSAGES:]
+    _save_chat_state(context, state)
 
 
 async def clear_previous(
@@ -135,14 +168,17 @@ async def clear_previous(
     القاعدة: في كل لحظة شاشة واحدة فقط من البوت في المحادثة؛ أي ضغطة زر
     تمسح ما قبلها وتعرض الشاشة الجديدة مكانها.
     """
+    state = _chat_state(update, context)
+    keyboard_id = state.get("keyboard")
     ids = [
         mid
-        for mid in context.user_data.get("bot_messages", [])
-        if mid != keep_id and mid != context.user_data.get("keyboard_message_id")
+        for mid in state.get("messages", [])
+        if mid != keep_id and mid != keyboard_id
     ]
     if not ids:
         return
-    context.user_data["bot_messages"] = [keep_id] if keep_id else []
+    state["messages"] = [keep_id] if keep_id else []
+    _save_chat_state(context, state)
     delete = getattr(context.bot, "delete_message", None)
     chat_id = None
     if update is not None and getattr(update, "effective_chat", None) is not None:
@@ -274,7 +310,7 @@ async def render(
                     text=text,
                     reply_markup=keyboard,
                 )
-                track_message(context, wizard_id)
+                track_message(update, context, wizard_id)
                 if query is not None:
                     await query.answer()
                 return
@@ -291,21 +327,21 @@ async def render(
         await clear_previous(update, context, keep_id=keep_id)
         try:
             await query.edit_message_text(text, reply_markup=keyboard)
-            track_message(context, keep_id)
+            track_message(update, context, keep_id)
         except BadRequest:
             if message is not None and getattr(message, "caption", None) is not None:
                 try:
                     await query.edit_message_caption(text, reply_markup=keyboard)
-                    track_message(context, keep_id)
+                    track_message(update, context, keep_id)
                 except BadRequest:
                     await clear_previous(update, context)
                     sent = await message.reply_text(text, reply_markup=keyboard)
-                    track_message(context, sent.message_id)
+                    track_message(update, context, sent.message_id)
                     return sent.message_id
             else:
                 await clear_previous(update, context)
                 sent = await message.reply_text(text, reply_markup=keyboard)
-                track_message(context, sent.message_id)
+                track_message(update, context, sent.message_id)
                 return sent.message_id
         finally:
             await query.answer()
@@ -313,7 +349,7 @@ async def render(
 
     await clear_previous(update, context)
     sent = await update.message.reply_text(text, reply_markup=keyboard)
-    track_message(context, sent.message_id)
+    track_message(update, context, sent.message_id)
     return sent.message_id
 
 
@@ -333,7 +369,7 @@ async def render_wizard(
                 text=text,
                 reply_markup=keyboard,
             )
-            track_message(context, wizard_id)
+            track_message(update, context, wizard_id)
             if update.callback_query is not None:
                 await update.callback_query.answer()
             return
@@ -349,7 +385,7 @@ async def render_wizard(
         return
     await clear_previous(update, context)
     sent = await update.message.reply_text(text, reply_markup=keyboard)
-    track_message(context, sent.message_id)
+    track_message(update, context, sent.message_id)
     context.user_data["wizard_message_id"] = sent.message_id
 
 
@@ -374,9 +410,9 @@ async def ensure_quick_keyboard(update: Update, context: ContextTypes.DEFAULT_TY
     """
     lang = user_lang(update)
     signature = f"keyboard:{lang}"
-    if context.user_data.get("keyboard_signature") == signature:
+    state = _chat_state(update, context)
+    if state.get("keyboard_signature") == signature:
         return
-    context.user_data["keyboard_signature"] = signature
     chat_id = update.effective_chat.id
     try:
         sent = await context.bot.send_message(
@@ -387,8 +423,10 @@ async def ensure_quick_keyboard(update: Update, context: ContextTypes.DEFAULT_TY
     except Exception as error:  # pragma: no cover - يعتمد على الشبكة
         log.warning("تعذّر إرسال اللوحة السريعة: %s", error)
         return
-    # لا نتتبّعها في bot_messages حتى لا يحذفها تنظيف المحادثة.
-    context.user_data["keyboard_message_id"] = getattr(sent, "message_id", None)
+    state["keyboard_signature"] = signature
+    # لا نتتبّعها ضمن messages حتى لا يحذفها تنظيف المحادثة.
+    state["keyboard"] = getattr(sent, "message_id", None)
+    _save_chat_state(context, state)
 
 
 async def dispatch_action(
@@ -465,7 +503,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     lang = lang_of(current["language"] if current else None)
     if current and current["banned"]:
         sent = await update.message.reply_text(tr(lang, "banned"))
-        track_message(context, sent.message_id)
+        track_message(update, context, sent.message_id)
         return ConversationHandler.END
     if current and current["consent_at"] and store.is_authorized(user.id):
         await render(update, context, _menu_screen(update))
@@ -473,7 +511,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         return MENU
     text, keyboard = ui.start_screen(lang)
     sent = await update.message.reply_text(text, reply_markup=keyboard)
-    track_message(context, sent.message_id)
+    track_message(update, context, sent.message_id)
     context.user_data["wizard_message_id"] = sent.message_id
     return START
 
@@ -505,7 +543,7 @@ async def on_access_code(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     attempts = int(context.user_data.get("access_attempts", 0))
     if attempts >= MAX_ACCESS_ATTEMPTS:
         sent = await update.message.reply_text(_text(update, "access_locked"))
-        track_message(context, sent.message_id)
+        track_message(update, context, sent.message_id)
         return ACCESS
 
     ok, reason = store.redeem_access_code((update.message.text or "").strip(), user.id)
@@ -524,7 +562,7 @@ async def on_access_code(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     sent = await update.message.reply_text(
         _text(update, key) + "\n" + _text(update, "access_attempts", left=MAX_ACCESS_ATTEMPTS - attempts)
     )
-    track_message(context, sent.message_id)
+    track_message(update, context, sent.message_id)
     return ACCESS
 
 
@@ -559,7 +597,7 @@ async def _apply_address(update: Update, context: ContextTypes.DEFAULT_TYPE, raw
         sent = await update.message.reply_text(
             _text(update, "address_invalid", reason=_text(update, f"address_reason_{reason}"))
         )
-        track_message(context, sent.message_id)
+        track_message(update, context, sent.message_id)
         return state
     store.set_wallet(update.effective_user.id, wallet_type, address)
     if context.user_data.pop("change_wallet", False):
@@ -578,7 +616,7 @@ async def save_wallet_address(update: Update, context: ContextTypes.DEFAULT_TYPE
 async def on_account_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """صورة في خطوة العنوان: نوجّه المستخدم لإرسال الكود نصياً (باركود شام كاش ليس QR قياسي)."""
     sent = await update.message.reply_text(_text(update, "account_send_text"))
-    track_message(context, sent.message_id)
+    track_message(update, context, sent.message_id)
 
 
 async def agree(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -636,7 +674,7 @@ async def menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     user = store.get_user(update.effective_user.id)
     if not user or not user["consent_at"]:
         sent = await update.message.reply_text(_text(update, "no_wallet"))
-        track_message(context, sent.message_id)
+        track_message(update, context, sent.message_id)
         return ConversationHandler.END
     await render(update, context, _menu_screen(update))
     await ensure_quick_keyboard(update, context)
@@ -738,7 +776,7 @@ async def pick_category(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
             sent = await update.callback_query.message.reply_text(
                 _text(update, "category_limit_reached", limit=limit)
             )
-            track_message(context, sent.message_id)
+            track_message(update, context, sent.message_id)
             return MENU
 
     if not _is_unlimited_type(category) and store.category_sent_recently(
@@ -748,7 +786,7 @@ async def pick_category(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
         sent = await update.callback_query.message.reply_text(
             _text(update, "category_already_sent")
         )
-        track_message(context, sent.message_id)
+        track_message(update, context, sent.message_id)
         return MENU
 
     context.user_data["category"] = key
@@ -782,7 +820,7 @@ async def _send_caption_photo(update: Update, context: ContextTypes.DEFAULT_TYPE
             caption=tr(user_lang(update), "caption_body"),
             reply_markup=InlineKeyboardMarkup([[ui.menu_button(user_lang(update))]]),
         )
-    track_message(context, getattr(sent, "message_id", None))
+    track_message(update, context, getattr(sent, "message_id", None))
     return AWAIT_CAPTION
 
 
@@ -843,7 +881,7 @@ async def save_caption(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     stock_id = context.user_data.pop("caption_stock_id", None)
     if not stock_id or not description:
         sent = await update.message.reply_text(_text(update, "caption_body"))
-        track_message(context, sent.message_id)
+        track_message(update, context, sent.message_id)
         return AWAIT_CAPTION
     store.create_task(
         user_id=update.effective_user.id,
@@ -872,7 +910,7 @@ async def on_photo_upload(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
     if current["banned"]:
         sent = await update.message.reply_text(_text(update, "banned"))
-        track_message(context, sent.message_id)
+        track_message(update, context, sent.message_id)
         return
 
     category_key = context.user_data.pop("category", None)
@@ -888,7 +926,7 @@ async def on_photo_upload(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         sent = await update.message.reply_text(
             _text(update, "category_limit_reached", limit=limit)
         )
-        track_message(context, sent.message_id)
+        track_message(update, context, sent.message_id)
         return
 
     photo = update.message.photo[-1]
@@ -930,12 +968,12 @@ async def save_description(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     pending = context.user_data.pop("pending_photo", None)
     if not pending:
         sent = await update.message.reply_text(_text(update, "describe_too_short"))
-        track_message(context, sent.message_id)
+        track_message(update, context, sent.message_id)
         return MENU
     description = (update.message.text or "").strip()
     if len(description.split()) < 3:
         sent = await update.message.reply_text(_text(update, "describe_too_short"))
-        track_message(context, sent.message_id)
+        track_message(update, context, sent.message_id)
         context.user_data["pending_photo"] = pending
         return AWAIT_DESCRIPTION
 
@@ -1042,23 +1080,23 @@ async def save_withdraw(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     if amount is None:
         if not raw.lstrip("-").isdigit():
             sent = await update.message.reply_text(_text(update, "invalid_number"))
-            track_message(context, sent.message_id)
+            track_message(update, context, sent.message_id)
             return AWAIT_WITHDRAW
         amount = int(raw)
     user = store.get_user(update.effective_user.id)
     if not user or not user["wallet_address"]:
         sent = await update.message.reply_text(_text(update, "no_wallet"))
-        track_message(context, sent.message_id)
+        track_message(update, context, sent.message_id)
         return MENU
     if amount < MIN_WITHDRAWAL_CENTS:
         sent = await update.message.reply_text(
             _text(update, "min_withdraw", amount=f"{MIN_WITHDRAWAL_CENTS / 100:.2f}")
         )
-        track_message(context, sent.message_id)
+        track_message(update, context, sent.message_id)
         return MENU
     if amount > user["balance_cents"]:
         sent = await update.message.reply_text(_text(update, "no_balance"))
-        track_message(context, sent.message_id)
+        track_message(update, context, sent.message_id)
         return MENU
     store.create_withdrawal(
         user["telegram_id"], amount, user["wallet_type"] or "", user["wallet_address"] or ""

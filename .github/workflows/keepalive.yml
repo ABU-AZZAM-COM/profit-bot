@@ -1,0 +1,34 @@
+# ============================================================
+#  keepalive.yml — إبقاء خدمة Render مستيقظة
+# ============================================================
+#  الخطة المجانية تُنيم الخدمة عند الخمول. نطلب /ping كل 5 دقائق
+#  (نقطة خفيفة لا تفحص العمال، فلا تفشل أثناء إعادة التشغيل).
+#  ملاحظة: جدولة GitHub Actions قد تتأخر، وهي ليست ضمان توافر.
+# ============================================================
+name: profit-bot-keepalive
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    name: إبقاء profit-bot نشطًا
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: طلب /ping
+        run: |
+          set -u
+          URL="${{ vars.PROFIT_BOT_URL }}/ping"
+          if [ -z "${{ vars.PROFIT_BOT_URL }}" ]; then
+            echo "! اضف متغير المستودع PROFIT_BOT_URL = https://<اسم-الخدمة>.onrender.com"
+            exit 1
+          fi
+          code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 60 "$URL" || true)
+          echo "رمز الاستجابة: $code"
+          [ "$code" = "200" ]
