@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: profit-bot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements-render.txt
+    startCommand: python render_service.py
+    healthCheckPath: /health
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: API_ID
+        sync: false
+      - key: API_HASH
+        sync: false
+      - key: OWNER_IDS
+        sync: false
+      - key: PYROGRAM_SESSION_STRING
+        sync: false
+      - key: FORWARD_CHAT_ID
+        sync: false
