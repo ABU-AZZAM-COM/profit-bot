@@ -117,6 +117,8 @@ def _callback(data: str) -> tuple[FakeUpdate, FakeMessage]:
 
 def test_wizard_uses_one_message_for_every_step():
     """كل مرحلة تُخفي التي قبلها: نفس الرسالة تُحرَّر ولا تُرسَل رسالة جديدة."""
+    store.add_access_code("#SF5124", "اختبار", max_uses=0)
+    store.redeem_access_code("#SF5124", 4242)
     context = FakeContext()
     update = FakeUpdate(message=FakeMessage())
 
@@ -232,6 +234,32 @@ def test_shamcash_account_is_validated():
     assert user["wallet_address"] == "67a498f1c6af4bc88c483a91132f22db"
 
 
+def test_photo_in_address_step_asks_for_text():
+    """صورة في خطوة العنوان → نوجّه المستخدم لإرسال الكود نصياً."""
+    store.register_user(4242, "tester")
+    context = FakeContext()
+    context.user_data["wallet_type"] = "shamcash"
+
+    class FakePhoto:
+        file_id = "photo123"
+
+    update = FakeUpdate(message=FakeMessage())
+    update.message.photo = [FakePhoto()]
+    run(bot_adapter.on_account_photo(update, context))
+    assert "نصياً" in update.message.replies[0]
+
+
+def test_account_screen_shows_the_wallet_name_in_arabic():
+    """اسم المحفظة يظهر بالعربية («شام كاش») لا بالمفتاح الداخلي."""
+    store.register_user(4242, "tester")
+    store.set_wallet(4242, "shamcash", "67a498f1c6af4bc88c483a91132f22db")
+    context = FakeContext()
+    update, message = _callback("act:account")
+    run(bot_adapter.act_account(update, context))
+    assert "شام كاش" in message.edits[0]
+    assert "shamcash" not in message.edits[0]
+
+
 def test_back_button_returns_to_each_previous_step():
     context = FakeContext()
     context.user_data["wizard_message_id"] = 999
@@ -301,11 +329,18 @@ def test_menu_screens_open_and_return():
     assert "حسابك جاهز" in message.edits[0]
 
 
-def test_share_button_opens_a_share_link():
-    store.register_user(4242, "tester")
-    store.complete_onboarding(4242)
-    context = FakeContext()
-    update, _ = _callback("share")
-    run(bot_adapter.share_link(update, context))
-    assert update.callback_query.answered
-    assert "t.me/share/url" in update.callback_query.answer_url
+def test_share_button_was_removed():
+    """زر الدعوة أُزيل من كل الشاشات."""
+    for builder in (
+        lambda: bot_adapter.ui.menu_screen("ar"),
+        lambda: bot_adapter.ui.balance_screen(
+            "ar", balance_cents=0, points=0, per_dollar=12, minimum_cents=500,
+            accepted=0, rejected=0, pending=0, referrals=0, referrals_needed=3, wallet="paypal"),
+    ):
+        text, keyboard = builder()
+        data = [
+            button.callback_data
+            for row in keyboard.inline_keyboard
+            for button in row
+        ]
+        assert "share" not in data

@@ -26,14 +26,78 @@ def test_translation_placeholders_are_identical():
 
 def test_balance_template_accepts_all_fields():
     rendered = T["ar"]["balance_body"].format(
-        balance="0.00", a=0, r=0, p=0, ref=0, need=3, wallet="paypal", link="https://t.me/x"
+        balance="0.00",
+        points=120,
+        per_dollar=45,
+        minimum="5.00",
+        a=0,
+        r=0,
+        p=0,
+        ref=0,
+        need=3,
+        wallet="paypal",
     )
     assert "الرصيد" in rendered
+    assert "45 نقطة = 1$" in rendered
 
 
 def test_rejected_reason_template_accepts_reason():
     rendered = T["ar"]["rejected_reason"].format(reason="جودة منخفضة")
     assert "جودة منخفضة" in rendered
+
+
+def test_all_states_are_registered_in_the_conversation():
+    """كل حالة ثابتة يجب أن تكون معرّفة في آلة الحالات (وإلا حُذفت المحادثة)."""
+    conversation = bot_adapter.build_application().handlers[0][0]
+    registered = set(conversation.states)
+    for name in (
+        "START",
+        "LANGUAGE",
+        "WALLET",
+        "WALLET_ADDRESS",
+        "TERMS",
+        "MENU",
+        "AWAIT_CAPTION",
+        "AWAIT_WITHDRAW",
+        "CHANGE_WALLET",
+        "CHANGE_ADDRESS",
+        "ACCESS",
+        "GENDER",
+    ):
+        state = getattr(bot_adapter, name)
+        assert state in registered, f"الحالة {name} غير مسجّلة"
+
+
+def test_every_callback_handler_answers_the_query():
+    """كل معالج زر يجب أن يُجيب على الـcallback query (وإلا بقي الزر يدور عند المستخدم)."""
+    import inspect
+    import re
+
+    from telegram.ext import CallbackQueryHandler
+
+    conversation = bot_adapter.build_application().handlers[0][0]
+    handlers = list(conversation.entry_points)
+    for state_handlers in conversation.states.values():
+        handlers.extend(state_handlers)
+
+    def answers(source: str) -> bool:
+        return "answer()" in source or "render(" in source or "render_wizard(" in source
+
+    for handler in handlers:
+        if not isinstance(handler, CallbackQueryHandler):
+            continue
+        source = inspect.getsource(handler.callback)
+        if answers(source):
+            continue
+        # المعالج قد يسلّم العمل لدالة أخرى داخل نفس الملف.
+        delegated = False
+        for name in re.findall(r"\b(\w+)\(", source):
+            function = getattr(bot_adapter, name, None)
+            if function and inspect.isfunction(function) and function.__module__ == bot_adapter.__name__:
+                if answers(inspect.getsource(function)):
+                    delegated = True
+                    break
+        assert delegated, f"{handler.pattern} لا يجيب على الزر"
 
 
 def test_every_registered_handler_callback_is_callable():

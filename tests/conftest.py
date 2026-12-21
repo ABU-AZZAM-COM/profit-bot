@@ -12,7 +12,7 @@ import pytest  # noqa: E402
 
 import store  # noqa: E402
 
-_TABLES = ("messages", "commands", "users", "tasks", "stock_images", "withdrawals")
+_TABLES = ("messages", "commands", "users", "tasks", "stock_images", "withdrawals", "access_codes")
 
 
 @pytest.fixture(autouse=True)

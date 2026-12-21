@@ -70,3 +70,31 @@ def test_stock_upload_rejects_non_image():
         data={"label": "test"},
     )
     assert response.status_code == 400
+
+
+def test_codes_api_add_toggle_and_delete():
+    from urllib.parse import quote
+
+    added = client.post(
+        "/api/codes", json={"code": "#SF5124", "label": "المالك", "max_uses": 0}
+    )
+    assert added.status_code == 200
+    assert added.json()["item"]["code"] == "#SF5124"
+
+    items = client.get("/api/codes").json()["items"]
+    assert any(item["code"] == "#SF5124" for item in items)
+
+    encoded = quote("#SF5124")
+    toggled = client.patch(f"/api/codes/{encoded}?active=0")
+    assert toggled.status_code == 200
+    item = next(i for i in client.get("/api/codes").json()["items"] if i["code"] == "#SF5124")
+    assert item["active"] == 0
+
+    removed = client.delete(f"/api/codes/{encoded}")
+    assert removed.status_code == 200
+    assert not any(i["code"] == "#SF5124" for i in client.get("/api/codes").json()["items"])
+
+
+def test_codes_api_rejects_empty_code():
+    response = client.post("/api/codes", json={"code": "   "})
+    assert response.status_code == 400

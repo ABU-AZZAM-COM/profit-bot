@@ -8,7 +8,7 @@
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from i18n import tr
+from i18n import points_text, tr
 
 # خطوات المعالج بالترتيب — يُشتق منها زر الرجوع وتسمية الخطوة.
 WIZARD_STEPS = ("language", "wallet", "address", "terms")
@@ -74,6 +74,12 @@ def _wallet_buttons(lang: str) -> list[InlineKeyboardButton]:
 
 
 # ---------------------------------------------------------------- شاشات التسجيل
+
+
+def access_code_screen(lang: str) -> tuple[str, InlineKeyboardMarkup]:
+    """شاشة كود الدخول — بلا أزرار: المستخدم يكتب الرمز فقط."""
+    text = f"🔑 {tr(lang, 'access_title')}\n\n{tr(lang, 'access_body')}"
+    return text, InlineKeyboardMarkup([])
 
 
 def start_screen(lang: str) -> tuple[str, InlineKeyboardMarkup]:
@@ -157,18 +163,103 @@ def menu_screen(lang: str) -> tuple[str, InlineKeyboardMarkup]:
                 InlineKeyboardButton(f"💰 {tr(lang, 'btn_balance')}", callback_data="act:balance"),
             ],
             [InlineKeyboardButton(f"🏦 {tr(lang, 'btn_withdraw')}", callback_data="act:withdraw")],
-            [
-                InlineKeyboardButton(f"❓ {tr(lang, 'btn_help')}", callback_data="act:help"),
-                InlineKeyboardButton(f"🔗 {tr(lang, 'btn_share')}", callback_data="share"),
-            ],
+            [InlineKeyboardButton(f"❓ {tr(lang, 'btn_help')}", callback_data="act:help")],
         ]
     )
     return text, keyboard
 
 
-def upload_screen(lang: str) -> tuple[str, InlineKeyboardMarkup]:
-    text = f"⬆️ {tr(lang, 'upload_title')}\n\n{tr(lang, 'upload_body')}"
+def upload_screen(lang: str, label: str = "") -> tuple[str, InlineKeyboardMarkup]:
+    if label:
+        body = tr(lang, "upload_after_pick", label=label)
+    else:
+        body = tr(lang, "upload_body")
+    text = f"⬆️ {tr(lang, 'upload_title')}\n\n{body}\n\n{tr(lang, 'upload_warning')}"
     return text, InlineKeyboardMarkup([[menu_button(lang)]])
+
+
+def describe_screen(lang: str) -> tuple[str, InlineKeyboardMarkup]:
+    """طلب وصف قصير للصورة (شرط لاحتساب نقاطها)."""
+    text = f"✍️ {tr(lang, 'describe_title')}\n\n{tr(lang, 'describe_body')}"
+    return text, InlineKeyboardMarkup([[menu_button(lang)]])
+
+
+def gender_screen(lang: str) -> tuple[str, InlineKeyboardMarkup]:
+    """الخطوة الأولى: تحديد نوع الشخص، لتحديد الأقسام المخصّصة."""
+    text = f"🚻 {tr(lang, 'gender_title')}\n\n{tr(lang, 'gender_body')}"
+    keyboard = InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(f"👨 {tr(lang, 'btn_male')}", callback_data="gender:male"),
+                InlineKeyboardButton(f"👩 {tr(lang, 'btn_female')}", callback_data="gender:female"),
+            ],
+            [menu_button(lang)],
+        ]
+    )
+    return text, keyboard
+
+
+def theme_picker_screen(lang: str, themes: list[dict]) -> tuple[str, InlineKeyboardMarkup]:
+    """المستوى الأول: أزرار المجموعات (طبيعة، أسواق، أشخاص، صور جريئة...)."""
+    text = f"📸 {tr(lang, 'category_title')}\n\n{tr(lang, 'theme_body')}"
+    rows = []
+    for theme in themes:
+        if theme["points_min"] == theme["points_max"]:
+            points_text = tr(lang, "category_points_single", points=theme["points_min"])
+        else:
+            points_text = tr(
+                lang, "category_points_range", min=theme["points_min"], max=theme["points_max"]
+            )
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    f"{theme['icon']} {theme['title']} — {points_text}",
+                    callback_data=f"theme:{theme['key']}",
+                )
+            ]
+        )
+    rows.append([menu_button(lang)])
+    return text, InlineKeyboardMarkup(rows)
+
+
+def category_picker_screen(
+    lang: str,
+    categories: list[dict],
+    per_dollar: int,
+    usage: dict[str, int] | None = None,
+    theme_title: str = "",
+    sent: list[str] | None = None,
+) -> tuple[str, InlineKeyboardMarkup]:
+    """المستوى الثاني: أنواع المجموعة المختارة."""
+    usage = usage or {}
+    sent = sent or []
+    text = (
+        f"📸 {tr(lang, 'category_title')}"
+        + (f" — {theme_title}" if theme_title else "")
+        + f"\n\n{tr(lang, 'category_body', per_dollar=per_dollar)}"
+    )
+    rows: list[list[InlineKeyboardButton]] = []
+    for category in categories:
+        label = f"{category['icon']} {category['label_ar' if lang == 'ar' else 'label_en']}"
+        if category["points_min"] == category["points_max"]:
+            points_text = tr(lang, "category_points_single", points=category["points_min"])
+        else:
+            points_text = tr(
+                lang,
+                "category_points_range",
+                min=category["points_min"],
+                max=category["points_max"],
+            )
+        limit = category["daily_limit"]
+        if limit:
+            points_text += f" · {usage.get(category['key'], 0)}/{limit}"
+        if category["key"] in sent:
+            points_text = tr(lang, "category_locked")
+        rows.append(
+            [InlineKeyboardButton(f"{label} — {points_text}", callback_data=f"cat:{category['key']}")]
+        )
+    rows.append([menu_button(lang)])
+    return text, InlineKeyboardMarkup(rows)
 
 
 def caption_screen(lang: str) -> tuple[str, InlineKeyboardMarkup]:
@@ -204,37 +295,34 @@ def balance_screen(
     lang: str,
     *,
     balance_cents: int,
+    points: int,
+    per_dollar: int,
+    minimum_cents: int,
     accepted: int,
     rejected: int,
     pending: int,
     referrals: int,
     referrals_needed: int,
     wallet: str,
-    link: str,
 ) -> tuple[str, InlineKeyboardMarkup]:
-    bar = progress_bar(referrals, referrals_needed)
-    body = (
-        tr(
-            lang,
-            "balance_body",
-            balance=f"{balance_cents / 100:.2f}",
-            a=accepted,
-            r=rejected,
-            p=pending,
-            ref=referrals,
-            need=referrals_needed,
-            wallet=wallet,
-            link=link,
-        )
-        + f"\n{bar}"
+    body = tr(
+        lang,
+        "balance_body",
+        balance=f"{balance_cents / 100:.2f}",
+        points=points,
+        per_dollar=per_dollar,
+        minimum=f"{minimum_cents / 100:.2f}",
+        a=accepted,
+        r=rejected,
+        p=pending,
+        ref=referrals,
+        need=referrals_needed,
+        wallet=wallet,
     )
     text = f"💰 {tr(lang, 'balance_title')}\n\n{body}"
     keyboard = InlineKeyboardMarkup(
         [
-            [
-                InlineKeyboardButton(f"👤 {tr(lang, 'btn_account')}", callback_data="act:account"),
-                InlineKeyboardButton(f"🔗 {tr(lang, 'btn_share')}", callback_data="share"),
-            ],
+            [InlineKeyboardButton(f"👤 {tr(lang, 'btn_account')}", callback_data="act:account")],
             [menu_button(lang)],
         ]
     )
@@ -245,18 +333,28 @@ def account_screen(
     lang: str,
     *,
     balance_cents: int,
+    points: int,
+    per_dollar: int,
+    minimum_cents: int,
     accepted: int,
     rejected: int,
     pending: int,
     tasks: list[dict],
     withdrawals: list[dict],
     wallet: str,
+    address: str,
+    daily_usage: list[str] | None = None,
 ) -> tuple[str, InlineKeyboardMarkup]:
+    status_icon = {"pending": "⏳", "accepted": "✅", "rejected": "❌"}
     lines = []
     for task in tasks:
-        icon = STATUS_ICON.get(task["status"], "•")
+        icon = status_icon.get(task["status"], "•")
         label = tr(lang, STATUS_KEY.get(task["status"], "status_pending"))
-        line = f"{icon} {task['id'][:8]} — {label} — {task['kind']}"
+        category = f" · {task['category']}" if task.get("category") else ""
+        task_points = (
+            f" · {points_text(lang, task.get('points', 0))}" if task.get("points") else ""
+        )
+        line = f"{icon} {task['id'][:8]} — {label}{category}{task_points}"
         if task["status"] == "rejected" and task["reviewer_note"]:
             line += f" — {task['reviewer_note']}"
         lines.append(line)
@@ -267,15 +365,27 @@ def account_screen(
         for item in withdrawals
     ]
 
+    daily = daily_usage or []
+    daily_text = (
+        tr(lang, "daily_usage_title") + "\n" + "\n".join(daily)
+        if daily
+        else tr(lang, "daily_usage_none")
+    )
+
     body = tr(
         lang,
         "account_body",
         balance=f"{balance_cents / 100:.2f}",
+        points=points,
+        per_dollar=per_dollar,
+        minimum=f"{minimum_cents / 100:.2f}",
         wallet=wallet,
+        address=address or "—",
         summary=tr(lang, "account_summary", a=accepted, r=rejected, p=pending),
         tasks=f"{tr(lang, 'account_tasks')}\n" + ("\n".join(lines) if lines else tr(lang, "account_no_tasks")),
         withdrawals=f"{tr(lang, 'account_withdrawals')}\n"
         + ("\n".join(withdrawal_lines) if withdrawal_lines else tr(lang, "account_no_withdrawals")),
+        daily=daily_text,
     )
     text = f"👤 {tr(lang, 'account_title')}\n\n{body}"
 
@@ -293,7 +403,6 @@ def account_screen(
     rows.append(
         [
             InlineKeyboardButton(f"💳 {tr(lang, 'btn_change_wallet')}", callback_data="act:change_wallet"),
-            InlineKeyboardButton(f"🔗 {tr(lang, 'btn_share')}", callback_data="share"),
         ]
     )
     rows.append([menu_button(lang)])

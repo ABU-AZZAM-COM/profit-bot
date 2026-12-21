@@ -28,7 +28,6 @@ KNOWN_TARGETS = {
     "act:withdraw",
     "act:help",
     "act:change_wallet",
-    "share",
 }
 
 MENU_SCREENS = ("upload", "caption", "balance", "account", "withdraw", "help", "wallet_change")
@@ -44,13 +43,14 @@ SCREENS = {
     "upload": lambda: ui.upload_screen("ar"),
     "caption": lambda: ui.caption_screen("ar"),
     "balance": lambda: ui.balance_screen(
-        "ar", balance_cents=0, accepted=0, rejected=0, pending=0,
-        referrals=0, referrals_needed=3, wallet="paypal", link="https://t.me/x"),
+        "ar", balance_cents=0, points=0, per_dollar=45, minimum_cents=500,
+        accepted=0, rejected=0, pending=0, referrals=0, referrals_needed=3, wallet="paypal"),
     "account": lambda: ui.account_screen(
-        "ar", balance_cents=0, accepted=0, rejected=0, pending=0,
+        "ar", balance_cents=0, points=0, per_dollar=45, minimum_cents=500,
+        accepted=0, rejected=0, pending=0,
         tasks=[{"id": "aaaaaaaaaaaa", "kind": "upload", "status": "rejected", "reviewer_note": "جودة منخفضة"}],
         withdrawals=[{"id": 1, "amount_cents": 500, "status": "requested"}],
-        wallet="paypal"),
+        wallet="paypal", address="67a498f1c6af4bc88c483a91132f22db"),
     "withdraw": lambda: ui.withdraw_screen("ar", 1000, 500),
     "help": lambda: ui.help_screen("ar"),
     "wallet_change": lambda: ui.wallet_change_screen("ar"),
@@ -97,17 +97,23 @@ def test_menu_reaches_every_main_action():
         assert action in data
 
 
-def test_account_offers_wallet_change_and_share():
+def test_account_offers_wallet_change():
     data = _data(SCREENS["account"]())
     assert "act:change_wallet" in data
-    assert "share" in data
 
 
-def test_balance_shows_referral_progress():
+def test_no_share_button_anywhere():
+    """زر الدعوة أُزيل من كل الشاشات."""
+    for name, builder in SCREENS.items():
+        assert "share" not in _data(builder()), f"{name}: ما زال زر الدعوة موجوداً"
+
+
+def test_balance_shows_the_points_rate():
     text, _ = ui.balance_screen(
-        "ar", balance_cents=0, accepted=0, rejected=0, pending=0,
-        referrals=2, referrals_needed=4, wallet="paypal", link="https://t.me/x")
-    assert "▰" in text and "▱" in text
+        "ar", balance_cents=0, points=0, per_dollar=45, minimum_cents=500,
+        accepted=0, rejected=0, pending=0, referrals=0, referrals_needed=3, wallet="paypal")
+    assert "45 نقطة = 1$" in text
+    assert "5.00$" in text
 
 
 def test_progress_bar_math():

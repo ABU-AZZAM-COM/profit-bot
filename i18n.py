@@ -25,6 +25,18 @@ T: dict[str, dict[str, str]] = {
             "الذكاء الاصطناعي، وتبدأ بجمع رصيدك."
         ),
         "start_cta": "موافق وابدأ",
+        "access_title": "كود الدخول",
+        "access_body": (
+            "هذا البوت يعمل برمز دخول خاص.\n"
+            "أرسل الرمز الذي حصلت عليه (مثال: #SF5124) للمتابعة."
+        ),
+        "access_invalid": "❌ الرمز غير صحيح أو منتهي الصلاحية.\nتأكد من الرمز وأرسله مرة أخرى.",
+        "access_exhausted": "❌ انتهى عدد مرات استخدام هذا الرمز.",
+        "access_disabled": "❌ هذا الرمز معطَّل حالياً. تواصل مع المالك.",
+        "access_unknown": "❌ لا يوجد رمز بهذا الشكل.",
+        "access_attempts": "تبقّى لك {left} محاولات.",
+        "access_locked": "تجاوزت عدد المحاولات. تواصل مع المالك للحصول على رمز جديد.",
+        "access_welcome": "أهلاً بك! تم التحقق من رمزك ✓",
         "lang_title": "اختر لغتك",
         "lang_ar": "العربية",
         "lang_en": "English",
@@ -44,20 +56,21 @@ T: dict[str, dict[str, str]] = {
         ),
         "address_hint": "اكتب العنوان هنا…",
         "address_prompt_paypal": "أرسل بريد PayPal الذي تريد استلام الأرباح عليه (name@example.com).",
-        "address_prompt_shamcash": "أرسل كود حساب شام كاش (32 حرفاً) الذي تريد استلام الأرباح عليه — انسخه كاملاً من التطبيق أو من أسفل رمز QR.",
+        "address_prompt_shamcash": "أرسل كود حساب شام كاش (32 حرفاً) الذي تريد استلام الأرباح عليه — انسخه كاملاً من التطبيق (النص الذي يظهر أسفل رمز QR).",
         "address_prompt_google": "أرسل بريد حساب Google الذي تريد استلام الأرباح عليه.",
         "address_invalid": "❌ {reason}\nأرسل الحساب مرة أخرى بالطريقة الصحيحة.",
         "address_reason_empty": "لم تصلني أي بيانات.",
         "address_reason_paypal_email": "أرسل بريداً إلكترونياً صحيحاً مثل name@example.com.",
         "address_reason_google_email": "أرسل بريد حساب Google الصحيح مثل name@gmail.com.",
-        "address_reason_shamcash_format": "كود حساب شام كاش غير صحيح: يجب أن يكون 32 حرفاً (أرقام وحروف a-f). انسخه كاملاً من التطبيق.",
-        "terms_title": "شروط الاشتراك",
+        "address_reason_shamcash_format": "كود حساب شام كاش غير صحيح: يجب أن يكون 32 حرفاً (أرقام وحروف a-f). انسخه كاملاً من التطبيق.",        "terms_title": "شروط الاشتراك",
         "terms_body": (
             "• لا تُقبل الصور المعمولة بالذكاء الاصطناعي.\n"
             "• لا تُقبل الصور ذات الجودة المنخفضة.\n"
             "• لا تُقبل الصور الفارغة.\n"
             "• تُستخدم صورك لتحسين نماذج الذكاء الاصطناعي، وتُحذف تلقائياً خلال يومين.\n"
-            "• تُراجع الصور من لوحة التحكم، وقد تُرفض؛ يمكنك طلب «إعادة المراجعة».\n"
+            "• أرسل 3 صور على الأقل كل يوم؛ من لم يفعل ذلك يخصم منه 35% من أرباح صوره في ذلك اليوم.\n"
+            "• أي صورة أو وصف يُرسَل خارج القسم المخصص له يخصم منه 20$ من رصيده.\n"
+            "• تُراجع الصور آلياً، وقد تُرفض؛ يمكنك طلب «إعادة المراجعة».\n"
             "• نرسل لك صورة لتكتب لها وصفاً فقط.\n"
             "• السحب متاح عند 5$ تقريباً.\n\n"
             "بالضغط على «موافق» أنت توافق على هذه الشروط."
@@ -82,7 +95,7 @@ T: dict[str, dict[str, str]] = {
         "btn_help": "مساعدة",
         "help_title": "كيف تستخدم البوت",
         "help_body": (
-            "1) من «إرسال صورة» أرسل صورة وسيراجعها المالك.\n"
+            "1) من «إرسال صورة» أرسل صورة وستتم مراجعتها آلياً قبل احتساب نقاطها.\n"
             "2) من «وصف صورة» سنرسل لك صورة من مخزوننا لتكتب لها وصفاً.\n"
             "3) «رصيدي» يعرض رصيدك ومهامك وإحالاتك.\n"
             "4) «سحب» لطلب سحب الرصيد (500 سنت = 5$).\n"
@@ -93,27 +106,75 @@ T: dict[str, dict[str, str]] = {
         "wallet_change_body": "اختر محفظتك الجديدة، ثم أرسل عنوانها في الرسالة التالية.",
         "wallet_changed": "تم تحديث محفظتك بنجاح.",
         "task_reopened_note": "أُعيد فتح المهمة {id} وهي الآن قيد المراجعة.",
+        "account_qr_caption": "كود حسابك في {wallet}:\n<code>{code}</code>\nاحتفظ به للاستخدام.",
+        "account_send_text": (
+            "أرسل الكود **نصياً** هنا: انسخ الـ32 خانة التي تظهر أسفل رمز QR "
+            "في تطبيق شام كاش (أو انسخها من زر «نسخ»)، ولا ترسل صورة."
+        ),
+        "account_qr_failed": "تعذّر قراءة الكود. أرسل الكود نصياً (32 خانة).",
         # -- شاشات فرعية ------------------------------------------------------
         "upload_title": "إرسال صورة",
-        "upload_body": "أرسل الصورة الآن إلى بوت تليجرام، وسيراجعها المالك من لوحة التحكم.",
+        "upload_body": "أرسل الصورة الآن إلى بوت تليجرام، وستتم مراجعتها آلياً واحتساب نقاطها.",
         "caption_title": "وصف صورة",
         "caption_body": "اكتب وصفاً واضحاً للصورة المرسلة لك، وسيُضاف الوصف كمهمة.",
         "balance_title": "رصيدك",
         "balance_body": (
-            "الرصيد: {balance}$\n"
+            "الرصيد: {balance}$  ({points} نقطة)\n"
+            "المعادلة: {per_dollar} نقطة = 1$\n"
+            "الحد الأدنى للسحب: {minimum}$\n"
             "مقبولة: {a} | مرفوضة: {r} | قيد المراجعة: {p}\n"
             "الإحالات: {ref}/{need}\n"
-            "محفظتك: {wallet}\n"
-            "رابط الدعوة: {link}"
+            "محفظتك: {wallet}"
         ),
         "account_title": "حسابي",
         "account_body": (
-            "الرصيد: {balance}$\n"
+            "الرصيد: {balance}$  ({points} نقطة)\n"
             "محفظتك: {wallet}\n"
+            "عنوان المحفظة: <code>{address}</code>\n"
+            "المعادلة: {per_dollar} نقطة = 1$ | الحد الأدنى للسحب: {minimum}$\n"
             "{summary}\n\n"
             "{tasks}\n\n"
-            "{withdrawals}"
+            "{withdrawals}\n\n"
+            "{daily}"
         ),
+        "daily_usage_title": "استهلاكك اليوم:",
+        "daily_usage_none": "لم ترسل أي صورة اليوم.",
+        "category_title": "اختر نوع الصورة",
+        "gender_title": "من هو الشخص في الصورة؟",
+        "gender_body": (
+            "نسأل أولاً لأن بعض الأقسام تخصّ الشخص ونقاطها تختلف حسب النوع.\n"
+            "اختر ثم نتابع."
+        ),
+        "btn_male": "رجل",
+        "btn_female": "أنثى",
+        "theme_body": (
+            "اختر المجموعة التي تناسب صورتك — كل مجموعة تجمع أنواعاً متقاربة "
+            "وكل نوع منها بنقاط مختلفة."
+        ),
+        "verify_ok": "✅ تم التحقق آلياً من الصورة\n{points} — تُضاف إلى رصيدك ({money}$).",
+        "verify_pending": "🔎 تم الفحص الآلي للصورة (الجودة {score}/100{note}) وسيُحدَّد استحقاقها قريباً.",
+        "verify_duplicate": "🔎 تم الفحص الآلي: الصورة مكرّرة — سيُحدَّد استحقاقها قريباً.",
+        "category_body": (
+            "لكل نوع نقاط مختلفة — كل {per_dollar} نقطة تساوي 1$، "
+            "والنقاط تعتمد على دقة الصورة وجودتها."
+        ),
+        "category_points_range": "{min}–{max} نقطة",
+        "category_points_single": "{points} نقطة",
+        "category_limit_reached": "بلغت الحد اليومي لهذا النوع ({limit} صورة). جرّب نوعاً آخر أو انتظر الغد.",
+        "category_already_sent": "تم الإرسال من هذا النوع مسبقاً، حاول في وقت آخر.",
+        "category_locked": "🔒 مُرسَل اليوم",
+        "upload_after_pick": "أرسل صورة واحدة من هذا النوع: {label}",
+        "upload_warning": (
+            "⚠️ لن تُحتسب أي صورة ليست ضمن القسم المخصص لها، "
+            "ولا صورة بلا وصف."
+        ),
+        "describe_title": "اكتب وصفاً قصيراً",
+        "describe_body": (
+            "اكتب وصفاً قصيراً (من 3 إلى 20 كلمة) يوضّح محتوى الصورة، "
+            "فسيساعد ذلك في اعتماد الصورة واحتساب نقاطها."
+        ),
+        "describe_hint": "اكتب وصفك هنا…",
+        "describe_too_short": "الوصف قصير جداً — اكتب 3 كلمات على الأقل.",
         "account_summary": "مقبولة: {a} | مرفوضة: {r} | قيد المراجعة: {p}",
         "account_tasks": "المهام:",
         "account_withdrawals": "سجل السحب:",
@@ -134,7 +195,27 @@ T: dict[str, dict[str, str]] = {
         # -- ردود النظام -------------------------------------------------------
         "welcome": "أهلاً بك! لنبدأ التسجيل خطوة بخطوة.",
         "submitted": "تم إرسال المهمة للمراجعة.",
+        "submitted_points": "📤 تم إرسال الصورة — {points} متوقعة ({money}$). ستُضاف لرصيدك بعد المراجعة.",
+        "photo_received": (
+            "🧠 صورتك قيد المراجعة من قبل الذكاء الاصطناعي.\n"
+            "قد يتأخر الرد بسبب وصول ملايين الصور من حول العالم يومياً.\n"
+            "شكراً لانتظارك."
+        ),
+        "daily_penalty_notice": (
+            "⚠️ خُصمت {points} نقطة لأن عدد صورك في ذلك اليوم كان {images} صور فقط "
+            "(الحد الأدنى {min} صور يومياً)."
+        ),
+        "category_pick_first": "اختر نوع الصورة أولاً 👇",
         "accepted": "تم قبول المهمة وأضفنا {amount}$ لرصيدك.",
+        "accepted_points": "✅ تم قبول الصورة — {points} نقطة ({amount}$) أُضيفت إلى رصيدك.",
+        "accepted_points_penalty": (
+            "✅ تم قبول الصورة — {points} نقطة ({amount}$) أُضيفت إلى رصيدك.\n"
+            "⚠️ خُصمت {penalty} نقطة لأن عدد صورك اليوم أقل من {min} صور."
+        ),
+        "rejected_penalty": (
+            "❌ تم رفض الصورة: {reason}\n"
+            "خُصم {penalty}$ لأن الإرسال كان خارج القسم المخصص."
+        ),
         "rejected": "تم رفض المهمة. يمكنك طلب «إعادة المراجعة» من «حسابي».",
         "rejected_reason": "تم رفض المهمة: {reason}. يمكنك طلب «إعادة المراجعة» من «حسابي».",
         "reopened": "أُعيدت المهمة للمراجعة.",
@@ -164,6 +245,18 @@ T: dict[str, dict[str, str]] = {
             "and start earning now."
         ),
         "start_cta": "Agree & start",
+        "access_title": "Access code",
+        "access_body": (
+            "This bot works with a private access code.\n"
+            "Send the code you received (e.g. #SF5124) to continue."
+        ),
+        "access_invalid": "❌ That code is not valid or has expired.\nCheck it and send it again.",
+        "access_exhausted": "❌ This code has no uses left.",
+        "access_disabled": "❌ This code is disabled right now. Please contact the owner.",
+        "access_unknown": "❌ No code with that format exists.",
+        "access_attempts": "You have {left} attempts left.",
+        "access_locked": "Too many attempts. Contact the owner for a new code.",
+        "access_welcome": "Welcome! Your code was verified ✓",
         "lang_title": "Choose your language",
         "lang_ar": "العربية",
         "lang_en": "English",
@@ -196,7 +289,9 @@ T: dict[str, dict[str, str]] = {
             "• Low-quality images are not accepted.\n"
             "• Empty images are not accepted.\n"
             "• Your images are used to improve AI models and are deleted automatically within two days.\n"
-            "• Images are reviewed from the dashboard and may be rejected; "
+            "• Send at least 3 photos every day; otherwise 35% of that day's earnings is deducted.\n"
+            "• Sending a photo or description outside its category costs you $20 from your balance.\n"
+            "• Images are reviewed automatically and may be rejected; "
             "you can request a 'Recheck'.\n"
             "• We send you an image and you only write a description.\n"
             "• Withdrawal is available around $5.\n\n"
@@ -222,7 +317,7 @@ T: dict[str, dict[str, str]] = {
         "btn_help": "Help",
         "help_title": "How to use the bot",
         "help_body": (
-            "1) 'Upload photo' sends a photo for the owner to review.\n"
+            "1) 'Upload photo' sends a photo that is reviewed automatically before its points are counted.\n"
             "2) 'Describe photo' sends you a stock photo to write a description for.\n"
             "3) 'Balance' shows your balance, tasks and referrals.\n"
             "4) 'Withdraw' requests a payout (500 cents = $5).\n"
@@ -233,27 +328,75 @@ T: dict[str, dict[str, str]] = {
         "wallet_change_body": "Pick your new wallet, then send its address in the next message.",
         "wallet_changed": "Your wallet was updated.",
         "task_reopened_note": "Task {id} was reopened and is pending review again.",
+        "account_qr_caption": "Your {wallet} account code:\n<code>{code}</code>\nKeep it for your records.",
+        "account_send_text": (
+            "Send the code **as text** here: copy the 32 characters shown under the QR code "
+            "in the Sham Cash app (or use the copy button) — do not send a photo."
+        ),
+        "account_qr_failed": "I could not read the code. Send it as text (32 characters).",
         # -- Sub screens -------------------------------------------------------
         "upload_title": "Upload a photo",
-        "upload_body": "Send the photo to the Telegram bot now; the owner reviews it from the dashboard.",
+        "upload_body": "Send the photo to the Telegram bot now; it is reviewed automatically and earns you points.",
         "caption_title": "Describe a photo",
         "caption_body": "Write a clear description for the photo you were sent; it becomes a task.",
         "balance_title": "Your balance",
         "balance_body": (
-            "Balance: {balance}$\n"
+            "Balance: {balance}$  ({points} points)\n"
+            "Rate: {per_dollar} points = $1\n"
+            "Minimum withdrawal: {minimum}$\n"
             "Accepted: {a} | Rejected: {r} | Pending: {p}\n"
             "Referrals: {ref}/{need}\n"
-            "Wallet: {wallet}\n"
-            "Referral link: {link}"
+            "Wallet: {wallet}"
         ),
         "account_title": "My account",
         "account_body": (
-            "Balance: {balance}$\n"
+            "Balance: {balance}$  ({points} points)\n"
             "Wallet: {wallet}\n"
+            "Wallet address: <code>{address}</code>\n"
+            "Rate: {per_dollar} points = $1 | Minimum withdrawal: {minimum}$\n"
             "{summary}\n\n"
             "{tasks}\n\n"
-            "{withdrawals}"
+            "{withdrawals}\n\n"
+            "{daily}"
         ),
+        "daily_usage_title": "Your usage today:",
+        "daily_usage_none": "No photos sent today.",
+        "category_title": "Choose the photo type",
+        "gender_title": "Who is the person in the photo?",
+        "gender_body": (
+            "We ask first because some sections are person-specific and carry different points.\n"
+            "Pick one to continue."
+        ),
+        "btn_male": "Male",
+        "btn_female": "Female",
+        "theme_body": (
+            "Pick the group that matches your photo — each group holds related "
+            "types with their own points."
+        ),
+        "verify_ok": "✅ Your image passed the automatic check\n{points} — added to your balance ({money}$).",
+        "verify_pending": "🔎 The automatic check ran on your image (quality {score}/100{note}) and its points will be confirmed shortly.",
+        "verify_duplicate": "🔎 The automatic check flagged a duplicate image — its points will be confirmed shortly.",
+        "category_body": (
+            "Each type has its own points — every {per_dollar} points is $1, "
+            "and the points depend on the photo resolution and quality."
+        ),
+        "category_points_range": "{min}–{max} points",
+        "category_points_single": "{points} points",
+        "category_limit_reached": "You reached the daily limit for this type ({limit} photos). Try another type or come back tomorrow.",
+        "category_already_sent": "You already sent this type — please try again later.",
+        "category_locked": "🔒 sent today",
+        "upload_after_pick": "Send one photo of this type: {label}",
+        "upload_warning": (
+            "⚠️ Photos that do not match the chosen category, or that have no "
+            "description, will not be counted."
+        ),
+        "describe_title": "Add a short description",
+        "describe_body": (
+            "Write a short description (3 to 20 words) of what the photo shows — "
+            "it helps the photo be approved and earn its points."
+        ),
+        "describe_hint": "Type your description here…",
+        "describe_too_short": "The description is too short — write at least 3 words.",
         "account_summary": "Accepted: {a} | Rejected: {r} | Pending: {p}",
         "account_tasks": "Tasks:",
         "account_withdrawals": "Withdrawal history:",
@@ -274,7 +417,27 @@ T: dict[str, dict[str, str]] = {
         # -- System replies ----------------------------------------------------
         "welcome": "Welcome! Let's register step by step.",
         "submitted": "Task submitted for review.",
+        "submitted_points": "📤 Your photo was sent — {points} expected ({money}$). It will be added to your balance after the review.",
+        "photo_received": (
+            "🧠 Your photo is being reviewed by the AI.\n"
+            "The reply may take a while as millions of photos arrive from around the world every day.\n"
+            "Thank you for your patience."
+        ),
+        "daily_penalty_notice": (
+            "⚠️ {points} points were deducted because you sent only {images} photos that day "
+            "(the minimum is {min} photos per day)."
+        ),
+        "category_pick_first": "Choose the photo type first 👇",
         "accepted": "Task accepted, {amount}$ added to your balance.",
+        "accepted_points": "✅ Your photo was accepted — {points} points ({amount}$) added to your balance.",
+        "accepted_points_penalty": (
+            "✅ Your photo was accepted — {points} points ({amount}$) added to your balance.\n"
+            "⚠️ {penalty} points were deducted because you sent fewer than {min} photos today."
+        ),
+        "rejected_penalty": (
+            "❌ Your photo was rejected: {reason}\n"
+            "${penalty} was deducted because it was sent outside its category."
+        ),
         "rejected": "Task rejected. You can request a 'Recheck' from My account.",
         "rejected_reason": "Task rejected: {reason}. You can request a 'Recheck' from My account.",
         "reopened": "Task reopened for review.",
@@ -295,6 +458,20 @@ T: dict[str, dict[str, str]] = {
 def lang_of(code: str | None) -> str:
     """اللغة المستخدمة، مع الرجوع للعربية عند أي قيمة غير معروفة."""
     return code if code in T else AR
+
+
+def points_text(lang: str | None, count: int) -> str:
+    """عدد النقاط بصيغة عربية صحيحة (نقطة / نقطتان / نقاط)."""
+    count = int(count)
+    if lang_of(lang) == EN:
+        return f"{count} point" if count == 1 else f"{count} points"
+    if count == 1:
+        return "نقطة واحدة"
+    if count == 2:
+        return "نقطتان"
+    if 3 <= count <= 10:
+        return f"{count} نقاط"
+    return f"{count} نقطة"
 
 
 def tr(lang: str | None, key: str, **kwargs: Any) -> str:

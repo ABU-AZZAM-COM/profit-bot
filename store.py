@@ -1,13 +1,16 @@
 """قاعدة بيانات محلية مشتركة: وارد، أوامر، مستخدمون، مهام، مخزون وسحوبات."""
 
 import json
+import re
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from config import (
     CAPTION_REWARD_CENTS,
+    DAILY_MIN_IMAGES,
+    DAILY_PENALTY_PERCENT,
     DB_PATH,
     MEDIA_DIR,
     PHOTO_REWARD_CENTS,
@@ -94,6 +97,54 @@ def init() -> None:
             connection.execute("ALTER TABLE users ADD COLUMN image_consent_at TEXT")
         connection.execute(
             """
+            CREATE TABLE IF NOT EXISTS access_codes (
+                code TEXT PRIMARY KEY,
+                label TEXT,
+                telegram_id INTEGER,
+                max_uses INTEGER NOT NULL DEFAULT 1,
+                uses INTEGER NOT NULL DEFAULT 0,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                used_at TEXT
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS photo_categories (
+                key TEXT PRIMARY KEY,
+                label_ar TEXT NOT NULL,
+                label_en TEXT NOT NULL,
+                icon TEXT NOT NULL DEFAULT '📸',
+                group_name TEXT NOT NULL DEFAULT 'عام',
+                theme_key TEXT NOT NULL DEFAULT 'general',
+                theme_title TEXT NOT NULL DEFAULT 'عام',
+                points_min INTEGER NOT NULL DEFAULT 1,
+                points_max INTEGER NOT NULL DEFAULT 1,
+                daily_limit INTEGER NOT NULL DEFAULT 0,
+                active INTEGER NOT NULL DEFAULT 1,
+                sort_order INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+        category_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(photo_categories)").fetchall()
+        }
+        if "theme_key" not in category_columns:
+            connection.execute("ALTER TABLE photo_categories ADD COLUMN theme_key TEXT NOT NULL DEFAULT 'general'")
+        if "theme_title" not in category_columns:
+            connection.execute("ALTER TABLE photo_categories ADD COLUMN theme_title TEXT NOT NULL DEFAULT 'عام'")
+        if "gender" not in category_columns:
+            connection.execute("ALTER TABLE photo_categories ADD COLUMN gender TEXT NOT NULL DEFAULT 'any'")
+        user_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(users)").fetchall()
+        }
+        if "gender" not in user_columns:
+            connection.execute("ALTER TABLE users ADD COLUMN gender TEXT")
+        connection.execute(
+            """
             CREATE TABLE IF NOT EXISTS tasks (
                 id TEXT PRIMARY KEY,
                 user_id INTEGER NOT NULL,
@@ -110,6 +161,45 @@ def init() -> None:
             )
             """
         )
+        # ترقية جدول المهام: أعمدة النوع والنقاط.
+        task_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(tasks)").fetchall()
+        }
+        if "category" not in task_columns:
+            connection.execute("ALTER TABLE tasks ADD COLUMN category TEXT")
+        if "points" not in task_columns:
+            connection.execute("ALTER TABLE tasks ADD COLUMN points INTEGER NOT NULL DEFAULT 0")
+        if "quality_score" not in task_columns:
+            connection.execute("ALTER TABLE tasks ADD COLUMN quality_score INTEGER NOT NULL DEFAULT 0")
+        if "quality_note" not in task_columns:
+            connection.execute("ALTER TABLE tasks ADD COLUMN quality_note TEXT")
+        if "quality_hash" not in task_columns:
+            connection.execute("ALTER TABLE tasks ADD COLUMN quality_hash TEXT")
+        # البذور تُزرع بعد إنشاء جدول المهام (ترحيل المفاتيح القديمة يحتاجه).
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS daily_penalties (
+                user_id INTEGER NOT NULL,
+                day TEXT NOT NULL,
+                processed_at TEXT,
+                deducted_points INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (user_id, day)
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS balance_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                amount_cents INTEGER NOT NULL,
+                reason TEXT,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        seed_categories()
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS stock_images (
@@ -201,7 +291,7 @@ def add_command(message_id: str | None, source: str, action: str, payload: dict 
             INSERT INTO commands (message_id, source, action, payload, created_at)
             VALUES (?, ?, ?, ?, ?)
             """,
-            (message_id, source, action, json.dumps(payload or {}, ensure_ascii=False), _now()),
+            (message_id or "", source, action, json.dumps(payload or {}, ensure_ascii=False), _now()),
         )
         return int(cursor.lastrowid)
 
@@ -289,6 +379,386 @@ def set_image_consent(telegram_id: int) -> None:
         )
 
 
+# ---- أنواع الصور والنقاط -------------------------------------------------
+
+DEFAULT_CATEGORIES = (
+    # (key, ar, en, icon, theme_key, theme_title, points_min, points_max, daily_limit, gender)
+    ("nature_view", "منظر طبيعي", "Nature view", "🌿", "nature", "طبيعة ومناظر", 1, 3, 0, "any"),
+    ("mountain", "جبل", "Mountain", "⛰️", "nature", "طبيعة ومناظر", 3, 3, 0, "any"),
+    ("beach", "شاطئ", "Beach", "🏖️", "nature", "طبيعة ومناظر", 2, 2, 0, "any"),
+    ("forest", "غابة", "Forest", "🌲", "nature", "طبيعة ومناظر", 2, 2, 0, "any"),
+    ("market", "سوق", "Market", "🛒", "markets", "أسواق وأشياء", 1, 2, 0, "any"),
+    ("shop", "متجر", "Shop", "🏪", "markets", "أسواق وأشياء", 2, 2, 0, "any"),
+    ("restaurant", "مطعم", "Restaurant", "🍽️", "markets", "أسواق وأشياء", 2, 2, 0, "any"),
+    ("car", "سيارة", "Car", "🚗", "markets", "أسواق وأشياء", 1, 1, 0, "any"),
+    ("traffic_sign", "إشارة مرور", "Traffic sign", "🚦", "markets", "أسواق وأشياء", 2, 2, 0, "any"),
+    ("women", "نساء", "Women", "👩", "people", "أشخاص", 2, 2, 0, "female"),
+    ("man", "رجل", "Man", "👨", "people", "أشخاص", 1, 1, 0, "male"),
+    ("faces", "وجوه", "Faces", "🧑", "people", "أشخاص", 1, 1, 0, "any"),
+    ("adult_lingerie", "جريئة بملابس داخلية", "Explicit (lingerie)", "👙", "adult", "صور جريئة", 3, 3, 0, "female"),
+    ("adult_bikini", "جريئة ببيكيني", "Explicit (bikini)", "🩱", "adult", "صور جريئة", 4, 4, 0, "female"),
+    ("adult_nude", "جريئة بدون ملابس", "Explicit (nude)", "🫥", "adult", "صور جريئة", 5, 5, 0, "female"),
+    ("adult_noface", "جريئة بدون وجه", "Explicit (no face)", "🎭", "adult", "صور جريئة", 5, 5, 0, "female"),
+    ("adult_rear", "جريئة للمؤخرة", "Explicit (rear view)", "🍑", "adult", "صور جريئة", 5, 5, 0, "female"),
+    ("adult_half", "نصف عاري", "Semi nude", "🩲", "adult", "صور جريئة", 6, 6, 0, "female"),
+    ("adult_chest", "صدر عاري", "Bare chest", "🍒", "adult", "صور جريئة", 8, 8, 0, "female"),
+    ("adult_full", "عاري تماماً", "Fully nude", "💦", "adult", "صور جريئة", 8, 8, 0, "female"),
+)
+
+
+def list_themes(active_only: bool = True, gender: str | None = None) -> list[dict]:
+    """المستوى الأول: المجموعات مع عدد أنواعها ومجموع نقاطها.
+
+    `gender` يقيّد المجموعات التي تحتوي أنواعاً خاصة بنوع الشخص.
+    """
+    categories = list_categories(active_only=active_only)
+    themes: dict[str, dict] = {}
+    for category in categories:
+        if gender and category.get("gender") not in ("any", gender):
+            continue
+        key = category.get("theme_key") or category["group_name"] or "other"
+        theme = themes.setdefault(
+            key,
+            {
+                "key": key,
+                "title": category.get("theme_title") or category["group_name"] or key,
+                "icon": category["icon"],
+                "count": 0,
+                "points_min": category["points_min"],
+                "points_max": category["points_max"],
+            },
+        )
+        theme["count"] += 1
+        theme["points_min"] = min(theme["points_min"], category["points_min"])
+        theme["points_max"] = max(theme["points_max"], category["points_max"])
+    return list(themes.values())
+
+
+def list_categories_by_theme(
+    theme_key: str, active_only: bool = True, gender: str | None = None
+) -> list[dict]:
+    """المستوى الثاني: أنواع مجموعة معيّنة (مع تقييد بنوع الشخص)."""
+    return [
+        category
+        for category in list_categories(active_only=active_only)
+        if (category.get("theme_key") or category["group_name"]) == theme_key
+        and (not gender or category.get("gender") in ("any", gender))
+    ]
+
+
+def set_gender(telegram_id: int, gender: str) -> None:
+    """حفظ نوع الشخص (ذكر/أنثى) لاختيار الأقسام المناسبة."""
+    if gender not in ("male", "female"):
+        return
+    with connect() as connection:
+        connection.execute(
+            "UPDATE users SET gender = ? WHERE telegram_id = ?", (gender, telegram_id)
+        )
+
+
+def get_gender(telegram_id: int) -> str | None:
+    with connect() as connection:
+        row = connection.execute(
+            "SELECT gender FROM users WHERE telegram_id = ?", (telegram_id,)
+        ).fetchone()
+    return row["gender"] if row and row["gender"] else None
+
+
+def seed_categories() -> None:
+    """يضبط التصنيفات الافتراضية (البنية فقط) دون المساس بتعديلات المالك."""
+    keys = {row[0] for row in DEFAULT_CATEGORIES}
+    with connect() as connection:
+        for index, row in enumerate(DEFAULT_CATEGORIES):
+            key, ar, en, icon, theme_key, theme_title, pmin, pmax, limit, gender = row
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO photo_categories
+                (key, label_ar, label_en, icon, group_name, theme_key, theme_title,
+                 points_min, points_max, daily_limit, gender, sort_order)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (key, ar, en, icon, theme_title, theme_key, theme_title, pmin, pmax, limit, gender, index),
+            )
+            # البنية (المجموعة والأيقونة والجنس) تُحدَّث دائماً، والنقاط والحد يبقى للمالك.
+            connection.execute(
+                """
+                UPDATE photo_categories
+                SET theme_key = ?, theme_title = ?, group_name = ?, icon = ?, gender = ?
+                WHERE key = ?
+                """,
+                (theme_key, theme_title, theme_title, icon, gender, key),
+            )
+        # ترحيل المهام من المفتاح القديم إلى الجديد.
+        connection.execute(
+            "UPDATE tasks SET category = 'nature_view' WHERE category = 'nature'"
+        )
+        # تصنيفات قديمة لم تعد في القائمة (ولا مهام مرتبطة بها) تُحذف.
+        placeholders = ", ".join("?" for _ in keys)
+        connection.execute(
+            f"""
+            DELETE FROM photo_categories
+            WHERE key NOT IN ({placeholders})
+              AND key NOT IN (SELECT DISTINCT category FROM tasks WHERE category IS NOT NULL)
+            """,
+            tuple(keys),
+        )
+
+
+def list_categories(active_only: bool = True) -> list[dict]:
+    with connect() as connection:
+        if active_only:
+            rows = connection.execute(
+                "SELECT * FROM photo_categories WHERE active = 1 ORDER BY sort_order, key"
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                "SELECT * FROM photo_categories ORDER BY sort_order, key"
+            ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_category(key: str) -> dict | None:
+    with connect() as connection:
+        row = connection.execute(
+            "SELECT * FROM photo_categories WHERE key = ?", (key,)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def upsert_category(
+    key: str,
+    label_ar: str,
+    label_en: str = "",
+    icon: str = "📸",
+    group_name: str = "عام",
+    points_min: int = 1,
+    points_max: int = 1,
+    daily_limit: int = 0,
+    active: bool = True,
+    theme_key: str = "",
+    theme_title: str = "",
+) -> dict | None:
+    key = (key or "").strip().lower().replace(" ", "_")[:40]
+    if not key or not label_ar.strip():
+        return None
+    points_min = max(0, int(points_min))
+    points_max = max(points_min, int(points_max))
+    theme_key = (theme_key or group_name or "general").strip()[:40]
+    theme_title = (theme_title or group_name or theme_key).strip()[:50]
+    with connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO photo_categories
+            (key, label_ar, label_en, icon, group_name, theme_key, theme_title,
+             points_min, points_max, daily_limit, active, sort_order)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    COALESCE((SELECT sort_order FROM photo_categories WHERE key = ?), 999))
+            ON CONFLICT(key) DO UPDATE SET
+                label_ar = excluded.label_ar,
+                label_en = excluded.label_en,
+                icon = excluded.icon,
+                group_name = excluded.group_name,
+                theme_key = excluded.theme_key,
+                theme_title = excluded.theme_title,
+                points_min = excluded.points_min,
+                points_max = excluded.points_max,
+                daily_limit = excluded.daily_limit,
+                active = excluded.active
+            """,
+            (
+                key,
+                label_ar.strip()[:100],
+                (label_en or label_ar).strip()[:100],
+                (icon or "📸")[:4],
+                (group_name or "عام").strip()[:50],
+                theme_key,
+                theme_title,
+                points_min,
+                points_max,
+                max(0, int(daily_limit)),
+                int(bool(active)),
+                key,
+            ),
+        )
+        row = connection.execute(
+            "SELECT * FROM photo_categories WHERE key = ?", (key,)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def delete_stock(stock_id: str) -> bool:
+    with connect() as connection:
+        cursor = connection.execute("DELETE FROM stock_images WHERE id = ?", (stock_id,))
+    return bool(cursor.rowcount)
+
+
+def set_category_active(key: str, active: bool) -> bool:
+    with connect() as connection:
+        cursor = connection.execute(
+            "UPDATE photo_categories SET active = ? WHERE key = ?", (int(bool(active)), key)
+        )
+    return bool(cursor.rowcount)
+
+
+def delete_category(key: str) -> bool:
+    with connect() as connection:
+        cursor = connection.execute("DELETE FROM photo_categories WHERE key = ?", (key,))
+    return bool(cursor.rowcount)
+
+
+def points_to_cents(points: int) -> int:
+    """نقاط → سنتات: 45 نقطة = 1$."""
+    from config import POINTS_PER_DOLLAR
+
+    return round(int(points) * 100 / POINTS_PER_DOLLAR)
+
+
+def daily_category_usage(user_id: int, category: str, day: str | None = None) -> int:
+    """عدد صور المستخدم من نوع معيّن اليوم (المحسوبة = المستهلكة)."""
+    day = day or datetime.now(timezone.utc).date().isoformat()
+    with connect() as connection:
+        row = connection.execute(
+            """
+            SELECT COUNT(*) FROM tasks
+            WHERE user_id = ? AND category = ? AND created_at LIKE ?
+              AND status != 'rejected'
+            """,
+            (user_id, category, f"{day}%"),
+        ).fetchone()
+    return int(row[0]) if row else 0
+
+
+def category_sent_recently(user_id: int, category: str, hours: int = 24) -> bool:
+    """هل أرسل المستخدم صورة من هذا النوع خلال الساعات الأخيرة؟"""
+    if not category:
+        return False
+    since = (
+        datetime.now(timezone.utc) - timedelta(hours=hours)
+    ).isoformat(timespec="seconds")
+    with connect() as connection:
+        row = connection.execute(
+            """
+            SELECT COUNT(*) FROM tasks
+            WHERE user_id = ? AND category = ? AND created_at >= ? AND status != 'rejected'
+            """,
+            (user_id, category, since),
+        ).fetchone()
+    return bool(row and row[0])
+
+
+# ---- أكواد الدخول ---------------------------------------------------------
+
+CODE_RE = re.compile(r"^[A-Z]{2,4}[0-9]{3,8}$")
+
+
+def normalize_code(code: str) -> str:
+    """توحيد صيغة الكود: `#SF5124` ← `sf5124` / `# sf 5124`."""
+    text = (code or "").strip().lstrip("#").replace(" ", "").upper()
+    return f"#{text}" if text else ""
+
+
+def add_access_code(code: str, label: str = "", max_uses: int = 1) -> dict | None:
+    """يضيف كود دخول مسموح به. max_uses=0 يعني بلا حد."""
+    normalized = normalize_code(code)
+    if not normalized:
+        return None
+    with connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO access_codes (code, label, max_uses, created_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(code) DO UPDATE SET
+                label = excluded.label,
+                max_uses = excluded.max_uses,
+                active = 1
+            """,
+            (normalized, label[:200], max(0, int(max_uses)), _now()),
+        )
+        row = connection.execute(
+            "SELECT * FROM access_codes WHERE code = ?", (normalized,)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def list_access_codes() -> list[dict]:
+    with connect() as connection:
+        rows = connection.execute(
+            "SELECT * FROM access_codes ORDER BY created_at DESC"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_access_code(code: str) -> dict | None:
+    normalized = normalize_code(code)
+    if not normalized:
+        return None
+    with connect() as connection:
+        row = connection.execute(
+            "SELECT * FROM access_codes WHERE code = ?", (normalized,)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def redeem_access_code(code: str, telegram_id: int) -> tuple[bool, str]:
+    """يستخدم كود الدخول: (نجاح، سبب الرفض)."""
+    normalized = normalize_code(code)
+    if not normalized:
+        return False, "empty"
+    with connect() as connection:
+        row = connection.execute(
+            "SELECT * FROM access_codes WHERE code = ?", (normalized,)
+        ).fetchone()
+        if row is None:
+            return False, "unknown"
+        if not row["active"]:
+            return False, "disabled"
+        if row["max_uses"] and row["uses"] >= row["max_uses"]:
+            return False, "exhausted"
+        connection.execute(
+            """
+            UPDATE access_codes
+            SET uses = uses + 1,
+                telegram_id = COALESCE(telegram_id, ?),
+                used_at = ?
+            WHERE code = ?
+            """,
+            (telegram_id, _now(), normalized),
+        )
+    return True, ""
+
+
+def is_authorized(telegram_id: int) -> bool:
+    """هل للمستخدم كود دخول صالح مرتبط بحسابه؟"""
+    with connect() as connection:
+        row = connection.execute(
+            """
+            SELECT 1 FROM access_codes
+            WHERE telegram_id = ? AND active = 1
+              AND (max_uses = 0 OR uses <= max_uses)
+            LIMIT 1
+            """,
+            (telegram_id,),
+        ).fetchone()
+    return row is not None
+
+
+def set_access_code_active(code: str, active: bool) -> bool:
+    normalized = normalize_code(code)
+    with connect() as connection:
+        cursor = connection.execute(
+            "UPDATE access_codes SET active = ? WHERE code = ?",
+            (int(bool(active)), normalized),
+        )
+    return bool(cursor.rowcount)
+
+
+def delete_access_code(code: str) -> bool:
+    normalized = normalize_code(code)
+    with connect() as connection:
+        cursor = connection.execute("DELETE FROM access_codes WHERE code = ?", (normalized,))
+    return bool(cursor.rowcount)
+
+
 def complete_onboarding(telegram_id: int) -> None:
     with connect() as connection:
         user = connection.execute(
@@ -356,19 +826,56 @@ def create_task(
     file_id: str | None = None,
     stock_id: str | None = None,
     description: str | None = None,
+    category: str | None = None,
+    points: int = 0,
+    quality_score: int = 0,
+    quality_note: str = "",
+    quality_hash: str = "",
 ) -> str:
     task_id = uuid.uuid4().hex
     reward = PHOTO_REWARD_CENTS if kind == "upload" else CAPTION_REWARD_CENTS
+    if points > 0:
+        reward = points_to_cents(points)
     with connect() as connection:
         connection.execute(
             """
             INSERT INTO tasks
-            (id, user_id, kind, file_path, file_id, stock_id, description, reward_cents, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (id, user_id, kind, file_path, file_id, stock_id, description, reward_cents,
+             category, points, quality_score, quality_note, quality_hash, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (task_id, user_id, kind, file_path, file_id, stock_id, description, reward, _now()),
+            (
+                task_id,
+                user_id,
+                kind,
+                file_path,
+                file_id,
+                stock_id,
+                description,
+                reward,
+                category,
+                max(0, int(points)),
+                max(0, int(quality_score)),
+                quality_note[:200],
+                quality_hash[:32],
+                _now(),
+            ),
         )
     return task_id
+
+
+def recent_quality_hashes(user_id: int, limit: int = 30) -> list[str]:
+    """بصمات آخر صور المستخدم لكشف التكرار."""
+    with connect() as connection:
+        rows = connection.execute(
+            """
+            SELECT quality_hash FROM tasks
+            WHERE user_id = ? AND quality_hash IS NOT NULL AND quality_hash != ''
+            ORDER BY created_at DESC LIMIT ?
+            """,
+            (user_id, limit),
+        ).fetchall()
+    return [row[0] for row in rows]
 
 
 def get_task(task_id: str) -> dict | None:
@@ -400,25 +907,192 @@ def list_tasks(status: str | None = None, limit: int = 100) -> list[dict]:
     return [dict(row) for row in rows]
 
 
-def review_task(task_id: str, decision: str, note: str = "") -> dict | None:
+def daily_images_sent(user_id: int, day: str | None = None) -> int:
+    """عدد الصور التي أرسلها المستخدم اليوم (تُحتسب للحافز اليومي)."""
+    day = day or datetime.now(timezone.utc).date().isoformat()
+    with connect() as connection:
+        row = connection.execute(
+            """
+            SELECT COUNT(*) FROM tasks
+            WHERE user_id = ? AND kind = 'upload' AND created_at LIKE ?
+              AND status != 'rejected'
+            """,
+            (user_id, f"{day}%"),
+        ).fetchone()
+    return int(row[0]) if row else 0
+
+
+def review_task(
+    task_id: str,
+    decision: str,
+    note: str = "",
+    points: int | None = None,
+    penalty_cents: int = 0,
+) -> dict | None:
+    """مراجعة المهمة: القبول يمنح النقاط (اختيارياً نقاط يحدّدها المالك)، والرفض يسجّل السبب.
+
+    `penalty_cents` يخصم من رصيد المستخدم (مثل الإرسال خارج القسم المخصص).
+    """
     task = get_task(task_id)
     if not task:
         return None
     if task["status"] != "pending":
         return None
+    awarded_points = task["points"] if points is None else max(0, int(points))
+    reward = points_to_cents(awarded_points) if awarded_points else task["reward_cents"]
+
     with connect() as connection:
         connection.execute(
             """
-            UPDATE tasks SET status = ?, reviewer_note = ?, reviewed_at = ? WHERE id = ?
+            UPDATE tasks
+            SET status = ?, reviewer_note = ?, reviewed_at = ?, points = ?, reward_cents = ?
+            WHERE id = ?
             """,
-            (decision, note[:500], _now(), task_id),
+            (decision, note[:500], _now(), awarded_points, reward, task_id),
         )
         if decision == "accepted":
             connection.execute(
                 "UPDATE users SET balance_cents = balance_cents + ? WHERE telegram_id = ?",
-                (task["reward_cents"], task["user_id"]),
+                (reward, task["user_id"]),
+            )
+        if penalty_cents:
+            connection.execute(
+                "UPDATE users SET balance_cents = balance_cents - ? WHERE telegram_id = ?",
+                (penalty_cents, task["user_id"]),
+            )
+            connection.execute(
+                "INSERT INTO balance_logs (user_id, amount_cents, reason, created_at) VALUES (?,?,?,?)",
+                (task["user_id"], -penalty_cents, note or "خصم يدوي من المالك", _now()),
             )
     return get_task(task_id)
+
+
+# ---- سجل الرصيد وتعديله --------------------------------------------------
+
+
+def log_balance_change(user_id: int, amount_cents: int, reason: str = "") -> None:
+    with connect() as connection:
+        connection.execute(
+            "INSERT INTO balance_logs (user_id, amount_cents, reason, created_at) VALUES (?,?,?,?)",
+            (user_id, amount_cents, reason[:200], _now()),
+        )
+
+
+def balance_logs(user_id: int, limit: int = 50) -> list[dict]:
+    with connect() as connection:
+        rows = connection.execute(
+            "SELECT * FROM balance_logs WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+            (user_id, limit),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def set_balance(user_id: int, amount_cents: int, reason: str = "") -> dict | None:
+    """يعيّن الرصيد على قيمة معيّنة (فرقه يُسجَّل)."""
+    user = get_user(user_id)
+    if not user:
+        return None
+    amount_cents = int(amount_cents)
+    difference = amount_cents - user["balance_cents"]
+    with connect() as connection:
+        connection.execute(
+            "UPDATE users SET balance_cents = ? WHERE telegram_id = ?", (amount_cents, user_id)
+        )
+    if difference:
+        log_balance_change(user_id, difference, reason or "تعيين الرصيد")
+    return get_user(user_id)
+
+
+def adjust_balance(user_id: int, delta_cents: int, reason: str = "") -> dict | None:
+    """يزيد أو ينقص الرصيد ويسجّل السبب."""
+    user = get_user(user_id)
+    if not user:
+        return None
+    with connect() as connection:
+        connection.execute(
+            "UPDATE users SET balance_cents = balance_cents + ? WHERE telegram_id = ?",
+            (int(delta_cents), user_id),
+        )
+    if delta_cents:
+        log_balance_change(user_id, int(delta_cents), reason)
+    return get_user(user_id)
+
+
+def clear_balance(user_id: int, reason: str = "") -> dict | None:
+    """يصفّر الرصيد بالكامل (تحويل الأموال أو مخالفة)."""
+    user = get_user(user_id)
+    if not user:
+        return None
+    amount = user["balance_cents"]
+    with connect() as connection:
+        connection.execute("UPDATE users SET balance_cents = 0 WHERE telegram_id = ?", (user_id,))
+    if amount:
+        log_balance_change(user_id, -amount, reason or "تصفير الرصيد")
+    return get_user(user_id)
+
+
+# ---- خصم الـ35% بعد 24 ساعة ---------------------------------------------
+
+
+def due_daily_penalties(hours: int = 24) -> list[dict]:
+    """أيام مستحقة للخصم: صور قُبلت قبل 24 ساعة ويومها لم يُعالج بعد."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
+    with connect() as connection:
+        rows = connection.execute(
+            """
+            SELECT t.user_id AS user_id,
+                   substr(t.created_at, 1, 10) AS day,
+                   COUNT(*) AS images,
+                   COALESCE(SUM(t.points), 0) AS points
+            FROM tasks t
+            LEFT JOIN daily_penalties p
+              ON p.user_id = t.user_id AND p.day = substr(t.created_at, 1, 10)
+            WHERE t.kind = 'upload' AND t.status = 'accepted'
+              AND t.created_at <= ? AND p.processed_at IS NULL
+            GROUP BY t.user_id, day
+            """,
+            (cutoff,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def apply_daily_penalty(user_id: int, day: str, images: int, points: int) -> int:
+    """يخصم 35% إن قلّت صور اليوم عن الحد الأدنى. يعيد عدد النقاط المخصومة."""
+    if images >= DAILY_MIN_IMAGES or points <= 0:
+        with connect() as connection:
+            connection.execute(
+                """
+                INSERT OR REPLACE INTO daily_penalties (user_id, day, processed_at, deducted_points)
+                VALUES (?, ?, ?, 0)
+                """,
+                (user_id, day, _now()),
+            )
+        return 0
+    deducted = points * DAILY_PENALTY_PERCENT // 100
+    with connect() as connection:
+        connection.execute(
+            "UPDATE users SET balance_cents = balance_cents - ? WHERE telegram_id = ?",
+            (points_to_cents(deducted), user_id),
+        )
+        connection.execute(
+            """
+            INSERT OR REPLACE INTO daily_penalties (user_id, day, processed_at, deducted_points)
+            VALUES (?, ?, ?, ?)
+            """,
+            (user_id, day, _now(), deducted),
+        )
+        connection.execute(
+            "INSERT INTO balance_logs (user_id, amount_cents, reason, created_at) VALUES (?,?,?,?)",
+            (user_id, -points_to_cents(deducted), f"خصم {DAILY_PENALTY_PERCENT}% — صور اليوم {images}", _now()),
+        )
+    return deducted
+
+
+def delete_task(task_id: str) -> bool:
+    """حذف مهمة من قاعدة البيانات (من اللوحة فقط)."""
+    with connect() as connection:
+        cursor = connection.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+    return bool(cursor.rowcount)
 
 
 def reopen_task(task_id: str) -> None:
@@ -444,6 +1118,19 @@ def user_task_summary(user_id: int) -> dict:
             "SELECT COUNT(*) FROM tasks WHERE user_id = ? AND status = 'pending'", (user_id,)
         ).fetchone()[0]
     return {"accepted": accepted, "rejected": rejected, "pending": pending}
+
+
+def user_points_total(user_id: int) -> int:
+    """مجموع نقاط المهام المقبولة للمستخدم."""
+    with connect() as connection:
+        row = connection.execute(
+            """
+            SELECT COALESCE(SUM(points), 0) FROM tasks
+            WHERE user_id = ? AND status = 'accepted'
+            """,
+            (user_id,),
+        ).fetchone()
+    return int(row[0]) if row else 0
 
 
 # ---- مخزون الصور -----------------------------------------------------------

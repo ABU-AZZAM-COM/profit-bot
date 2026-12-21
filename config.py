@@ -38,6 +38,23 @@ MIN_WITHDRAWAL_CENTS = max(0, _int_setting("MIN_WITHDRAWAL_CENTS", 500))
 DB_PATH = Path(os.getenv("HUB_DB_PATH") or (BASE_DIR / "hub.db"))
 MEDIA_DIR = Path(os.getenv("HUB_MEDIA_DIR") or (BASE_DIR / "media"))
 
+# نظام النقاط: كل 45 نقطة تساوي 1$.
+POINTS_PER_DOLLAR = max(1, _int_setting("POINTS_PER_DOLLAR", 45))
+# أقل حد للسحب 5$ (= 225 نقطة بالمعادلة أعلاه).
+MIN_WITHDRAWAL_CENTS = max(0, _int_setting("MIN_WITHDRAWAL_CENTS", 500))
+# نقاط مهمة «وصف صورة» (ت增收 عن الصورة نفسها).
+CAPTION_POINTS = max(0, _int_setting("CAPTION_POINTS", 5))
+
+# الحافز اليومي: الحد الأدنى لعدد الصور يومياً، ونسبة خصم أرباح اليوم دونه.
+DAILY_MIN_IMAGES = max(0, _int_setting("DAILY_MIN_IMAGES", 3))
+DAILY_PENALTY_PERCENT = max(0, min(100, _int_setting("DAILY_PENALTY_PERCENT", 35)))
+
+# خصم الإرسال خارج القسم المخصص: 20$ = 2000 سنت.
+WRONG_CATEGORY_PENALTY_CENTS = max(0, _int_setting("WRONG_CATEGORY_PENALTY_CENTS", 2000))
+# حدود دقة الصورة التي تحدد النقاط (الحد الأطول بالبكسل).
+HIGH_RES_EDGE = max(1, _int_setting("HIGH_RES_EDGE", 1920))
+MID_RES_EDGE = max(1, _int_setting("MID_RES_EDGE", 1280))
+
 
 def _parse_ids(value: str) -> set[int]:
     ids = set()

@@ -25,14 +25,20 @@ from telegram.request import HTTPXRequest
 
 from config import (
     BOT_TOKEN,
+    CAPTION_POINTS,
+    DAILY_MIN_IMAGES,
+    DAILY_PENALTY_PERCENT,
     FORWARD_CHAT_ID,
     MIN_WITHDRAWAL_CENTS,
     OWNER_IDS,
+    POINTS_PER_DOLLAR,
     REFERRALS_PER_REWARD,
 )
-from i18n import T, lang_of, tr
+from i18n import T, lang_of, points_text, tr
+import scoring
 import store
 import ui
+import verification
 import wallets
 
 logging.basicConfig(
@@ -55,7 +61,16 @@ log = logging.getLogger("bot")
     AWAIT_WITHDRAW,
     CHANGE_WALLET,
     CHANGE_ADDRESS,
-) = range(10)
+    ACCESS,
+    GENDER,
+    AWAIT_DESCRIPTION,
+) = range(13)
+
+# عدد محاولات إدخال كود الدخول قبل القفل
+MAX_ACCESS_ATTEMPTS = 5
+
+# مهلة تنفيذ أمر واحد في الطابور (ثوانٍ)
+COMMAND_TIMEOUT = 20
 
 # مهلات أوسع: الشبكة قد تتذبذب، والتحديث الذي يضيع لا يُستعاد.
 CONNECT_TIMEOUT = 30
@@ -69,12 +84,17 @@ class ResilientBot(ExtBot):
 
     MAX_ATTEMPTS = 3
     BACKOFF_SECONDS = (2, 5)
+    # أخطاء نهائية من تليجرام: لا فائدة من إعادة المحاولة.
+    FATAL_MARKERS = ("not found", "message to delete", "message is not modified", "chat not found")
 
     async def _do_post(self, endpoint, data, **kwargs):
         for attempt in range(self.MAX_ATTEMPTS):
             try:
                 return await super()._do_post(endpoint=endpoint, data=data, **kwargs)
             except (TimedOut, NetworkError) as error:
+                text = str(error).lower()
+                if any(marker in text for marker in self.FATAL_MARKERS):
+                    raise
                 if attempt == self.MAX_ATTEMPTS - 1:
                     raise
                 delay = self.BACKOFF_SECONDS[min(attempt, len(self.BACKOFF_SECONDS) - 1)]
@@ -104,24 +124,27 @@ def _balance_screen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> tuple
     return ui.balance_screen(
         user_lang(update),
         balance_cents=user["balance_cents"] if user else 0,
+        points=store.user_points_total(update.effective_user.id),
+        per_dollar=POINTS_PER_DOLLAR,
+        minimum_cents=MIN_WITHDRAWAL_CENTS,
         accepted=summary["accepted"],
         rejected=summary["rejected"],
         pending=summary["pending"],
         referrals=user["referral_count"] if user else 0,
         referrals_needed=REFERRALS_PER_REWARD,
-        wallet=(user["wallet_type"] or "—") if user else "—",
-        link=context_link(update, context),
+        wallet=wallet_label(update, user["wallet_type"] if user else None),
     )
 
 
-def context_link(update: Update, context: ContextTypes.DEFAULT_TYPE) -> str:
-    """رابط الإحالة (يُبنى بلا سياق طلب)."""
-    return f"https://t.me/{context_username(context)}?start={update.effective_user.id}"
-
-
-def context_username(context: ContextTypes.DEFAULT_TYPE) -> str:
-    """اسم البوت كماعرفه تليجرام."""
-    return getattr(context.bot, "username", "") or ""
+def wallet_label(update: Update, wallet_type: str | None) -> str:
+    """اسم المحفظة مترجماً: «شام كاش» بدل «shamcash»."""
+    if not wallet_type:
+        return "—"
+    key = f"wallet_{wallet_type}"
+    try:
+        return tr(user_lang(update), key)
+    except KeyError:
+        return wallet_type
 
 
 def _account_screen(update: Update) -> tuple[str, InlineKeyboardMarkup]:
@@ -130,15 +153,25 @@ def _account_screen(update: Update) -> tuple[str, InlineKeyboardMarkup]:
     rows = store.list_tasks(limit=200)
     tasks = [task for task in rows if task["user_id"] == update.effective_user.id][:10]
     withdrawals = store.list_withdrawals(user_id=update.effective_user.id, limit=5)
+    daily = []
+    for category in store.list_categories(active_only=True):
+        used = store.daily_category_usage(update.effective_user.id, category["key"])
+        if used:
+            daily.append(f"{category['icon']} {category['label_ar']}: {used}")
     return ui.account_screen(
         user_lang(update),
         balance_cents=user["balance_cents"] if user else 0,
+        points=store.user_points_total(update.effective_user.id),
+        per_dollar=POINTS_PER_DOLLAR,
+        minimum_cents=MIN_WITHDRAWAL_CENTS,
         accepted=summary["accepted"],
         rejected=summary["rejected"],
         pending=summary["pending"],
         tasks=tasks,
         withdrawals=withdrawals,
-        wallet=(user["wallet_type"] or "—") if user else "—",
+        wallet=wallet_label(update, user["wallet_type"] if user else None),
+        address=(user["wallet_address"] if user else "") or "",
+        daily_usage=daily,
     )
 
 
@@ -245,10 +278,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     if current and current["banned"]:
         await update.message.reply_text(tr(lang, "banned"))
         return ConversationHandler.END
-    if current and current["consent_at"]:
-        sent_id = await render(update, context, _menu_screen(update))
-        if sent_id:
-            context.user_data["wizard_message_id"] = sent_id
+    if current and current["consent_at"] and store.is_authorized(user.id):
+        await render(update, context, _menu_screen(update))
         return MENU
     text, keyboard = ui.start_screen(lang)
     sent = await update.message.reply_text(text, reply_markup=keyboard)
@@ -256,12 +287,51 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     return START
 
 
-async def begin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """زر «موافق وابدأ»: يُسجّل الموافقة على استخدام الصور ثم يفتح شاشة اللغة."""
-    store.register_user(update.effective_user.id, update.effective_user.username)
-    store.set_image_consent(update.effective_user.id)
+async def _after_access(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """بعد التحقق من الكود: المسجَّل يعود للقائمة، والجديد يبدأ التسجيل."""
+    user = store.get_user(update.effective_user.id)
+    if user and user["consent_at"]:
+        await render_wizard(update, context, _menu_screen(update))
+        return MENU
     await render_wizard(update, context, ui.language_screen(user_lang(update)))
     return LANGUAGE
+
+
+async def begin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """زر «موافق وابدأ»: يسجّل الموافقة ثم يطلب كود الدخول (أو يتخطّاه للمصرّح)."""
+    store.register_user(update.effective_user.id, update.effective_user.username)
+    store.set_image_consent(update.effective_user.id)
+    if store.is_authorized(update.effective_user.id):
+        return await _after_access(update, context)
+    await render_wizard(update, context, ui.access_code_screen(user_lang(update)))
+    return ACCESS
+
+
+async def on_access_code(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """يستخدم المستخدم كود الدخول؛ الخاطئ يُرفض والمحاولات محدودة."""
+    user = update.effective_user
+    attempts = int(context.user_data.get("access_attempts", 0))
+    if attempts >= MAX_ACCESS_ATTEMPTS:
+        await update.message.reply_text(_text(update, "access_locked"))
+        return ACCESS
+
+    ok, reason = store.redeem_access_code((update.message.text or "").strip(), user.id)
+    if ok:
+        context.user_data.pop("access_attempts", None)
+        return await _after_access(update, context)
+
+    attempts += 1
+    context.user_data["access_attempts"] = attempts
+    key = {
+        "empty": "access_unknown",
+        "unknown": "access_unknown",
+        "disabled": "access_disabled",
+        "exhausted": "access_exhausted",
+    }.get(reason, "access_invalid")
+    await update.message.reply_text(
+        _text(update, key) + "\n" + _text(update, "access_attempts", left=MAX_ACCESS_ATTEMPTS - attempts)
+    )
+    return ACCESS
 
 
 async def set_language(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -285,11 +355,10 @@ async def choose_wallet(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     return WALLET_ADDRESS
 
 
-async def save_wallet_address(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """كتابة العنوان: يُتحقق من صحته قبل الحفظ، ويُعاد الطلب إن كان خاطئاً."""
-    address = (update.message.text or "").strip()
+async def _apply_address(update: Update, context: ContextTypes.DEFAULT_TYPE, raw_address: str) -> int:
+    """يتحقق من العنوان ثم يحفظه ويقدّم المستخدم للخطوة التالية."""
     wallet_type = context.user_data.get("wallet_type", "")
-    address = wallets.normalize(wallet_type, address)
+    address = wallets.normalize(wallet_type, raw_address)
     state = CHANGE_ADDRESS if context.user_data.get("change_wallet") else WALLET_ADDRESS
     reason = wallets.validate(wallet_type, address)
     if reason:
@@ -304,6 +373,16 @@ async def save_wallet_address(update: Update, context: ContextTypes.DEFAULT_TYPE
         return MENU
     await render_wizard(update, context, ui.terms_screen(user_lang(update)))
     return TERMS
+
+
+async def save_wallet_address(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """كتابة العنوان نصياً: يُتحقق من صحته قبل الحفظ."""
+    return await _apply_address(update, context, (update.message.text or "").strip())
+
+
+async def on_account_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """صورة في خطوة العنوان: نوجّه المستخدم لإرسال الكود نصياً (باركود شام كاش ليس QR قياسي)."""
+    await update.message.reply_text(_text(update, "account_send_text"))
 
 
 async def agree(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -371,7 +450,112 @@ async def open_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 
 
 async def act_upload(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    await render(update, context, ui.upload_screen(user_lang(update)))
+    """الخطوة الأولى: تحديد نوع الشخص (إن لم يكن معروفاً)، ثم المجموعات."""
+    gender = store.get_gender(update.effective_user.id)
+    if not gender:
+        await render(update, context, ui.gender_screen(user_lang(update)))
+        return GENDER
+    return await _show_themes(update, context, gender)
+
+
+async def pick_gender(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """تحديد نوع الشخص ثم عرض المجموعات المناسبة له."""
+    gender = update.callback_query.data.split(":", 1)[1]
+    if gender not in ("male", "female"):
+        await update.callback_query.answer()
+        return MENU
+    store.set_gender(update.effective_user.id, gender)
+    return await _show_themes(update, context, gender)
+
+
+async def _show_themes(update: Update, context: ContextTypes.DEFAULT_TYPE, gender: str) -> int:
+    themes = store.list_themes(active_only=True, gender=gender)
+    if not themes:
+        await render(update, context, ui.upload_screen(user_lang(update)))
+        return MENU
+    await render(update, context, ui.theme_picker_screen(user_lang(update), themes))
+    return MENU
+
+
+async def pick_theme(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """المستوى الثاني: أنواع المجموعة المختارة."""
+    theme_key = update.callback_query.data.split(":", 1)[1]
+    gender = store.get_gender(update.effective_user.id)
+    categories = store.list_categories_by_theme(theme_key, active_only=True, gender=gender)
+    if not categories:
+        await update.callback_query.answer()
+        return MENU
+    usage = {
+        category["key"]: store.daily_category_usage(update.effective_user.id, category["key"])
+        for category in categories
+    }
+    title = categories[0].get("theme_title") or theme_key
+    await render(
+        update,
+        context,
+        ui.category_picker_screen(
+            user_lang(update),
+            categories,
+            POINTS_PER_DOLLAR,
+            usage,
+            theme_title=title,
+            sent=_sent_types(update.effective_user.id, categories),
+        ),
+    )
+    return MENU
+
+
+def _is_unlimited_type(category: dict) -> bool:
+    """صور جريئة للإناث: مفتوحة بلا حد (دون إشارة إلى ذلك للمستخدم)."""
+    return category.get("theme_key") == "adult"
+
+
+def _sent_types(user_id: int, categories: list[dict]) -> list[str]:
+    """الأنواع التي أرسلها المستخدم خلال آخر 24 ساعة."""
+    sent = []
+    for category in categories:
+        if _is_unlimited_type(category):
+            continue
+        if store.category_sent_recently(user_id, category["key"]):
+            sent.append(category["key"])
+    return sent
+
+
+async def pick_category(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """اختيار نوع محدّد ← يطلب صورة واحدة من ذلك النوع."""
+    key = update.callback_query.data.split(":", 1)[1]
+    category = store.get_category(key)
+    if not category or not category["active"]:
+        await update.callback_query.answer()
+        return MENU
+
+    limit = category["daily_limit"]
+    if limit:
+        used = store.daily_category_usage(update.effective_user.id, key)
+        if used >= limit:
+            await update.callback_query.answer()
+            await update.callback_query.message.reply_text(
+                _text(update, "category_limit_reached", limit=limit)
+            )
+            return MENU
+
+    if not _is_unlimited_type(category) and store.category_sent_recently(
+        update.effective_user.id, key
+    ):
+        await update.callback_query.answer()
+        await update.callback_query.message.reply_text(_text(update, "category_already_sent"))
+        return MENU
+
+    context.user_data["category"] = key
+    lang = user_lang(update)
+    label = category["label_ar"] if lang == "ar" else category["label_en"]
+    await render(update, context, ui.upload_screen(lang, label=label))
+    return MENU
+
+
+async def noop(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """عنوان مجموعة (زر بلا وظيفة) — يرد فقط."""
+    await update.callback_query.answer()
     return MENU
 
 
@@ -383,6 +567,8 @@ async def act_caption(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
         return MENU
     image = images[0]
     context.user_data["caption_stock_id"] = image["id"]
+    # نجيب على الزر فوراً حتى لا يبقى مؤشر التحميل معلّقاً أثناء رفع الصورة.
+    await update.callback_query.answer()
     with open(image["file_path"], "rb") as photo:
         await update.callback_query.message.reply_photo(
             photo=photo,
@@ -423,23 +609,19 @@ async def act_balance(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
     return MENU
 
 
-async def act_account(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+async def _show_account(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """شاشة «حسابي»."""
     await render(update, context, _account_screen(update))
     return MENU
+
+
+async def act_account(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    return await _show_account(update, context)
 
 
 async def act_withdraw(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     await render(update, context, _withdraw_screen(update))
     return AWAIT_WITHDRAW
-
-
-async def share_link(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """زر «مشاركة رابط الدعوة» يفتح نافذة المشاركة."""
-    bot_username = context_username(context)
-    link = f"https://t.me/{bot_username}?start={update.effective_user.id}"
-    share = f"https://t.me/share/url?url={link}&text={_text(update, 'share_prompt')}"
-    await update.callback_query.answer(url=share, cache_time=0)
-    return MENU
 
 
 async def save_caption(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -453,8 +635,16 @@ async def save_caption(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
         kind="caption",
         stock_id=stock_id,
         description=description,
+        points=CAPTION_POINTS,
     )
-    await update.message.reply_text(_text(update, "submitted"))
+    await update.message.reply_text(
+        _text(
+            update,
+            "submitted_points",
+            points=points_text(user_lang(update), CAPTION_POINTS),
+            money=f"{store.points_to_cents(CAPTION_POINTS) / 100:.2f}",
+        )
+    )
     await return_to_menu(update, context)
     return MENU
 
@@ -467,28 +657,134 @@ async def on_photo_upload(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if current["banned"]:
         await update.message.reply_text(_text(update, "banned"))
         return
+
+    category_key = context.user_data.pop("category", None)
+    if not category_key:
+        await update.message.reply_text(_text(update, "category_pick_first"))
+        await act_upload(update, context)
+        return
+
+    category = store.get_category(category_key)
+    limit = category["daily_limit"] if category else 0
+    used = store.daily_category_usage(user.id, category_key)
+    if limit and used >= limit:
+        await update.message.reply_text(_text(update, "category_limit_reached", limit=limit))
+        return
+
     photo = update.message.photo[-1]
     telegram_file = await context.bot.get_file(photo.file_id)
     suffix = Path(telegram_file.file_path or "").suffix or ".jpg"
     target = store.MEDIA_DIR / f"task_{user.id}_{photo.file_id}{suffix}"
     await telegram_file.download_to_drive(target)
-    store.create_task(
+
+    points = 0
+    verdict = verification.Verdict(False, 0, ["تعذّر الفحص"])
+    if category:
+        points = scoring.score_points(target, category["points_min"], category["points_max"])
+        verdict = verification.verify_image(
+            target,
+            points_min=category["points_min"],
+            points_max=category["points_max"],
+            existing_hashes=store.recent_quality_hashes(user.id),
+        )
+
+    # نحفظ رقم رسالة الصورة لحذفها لاحقاً من عند المستخدم.
+    context.user_data["photo_message_id"] = update.message.message_id
+    # نحفظ بيانات الصورة مؤقتاً حتى يكتب المستخدم الوصف.
+    context.user_data["pending_photo"] = {
+        "path": str(target),
+        "file_id": photo.file_id,
+        "category": category_key,
+        "points": points,
+        "score": verdict.score,
+        "note": verdict.note_text,
+        "hash": verification.perceptual_hash(target),
+        "passed": verdict.passed,
+    }
+    await render(update, context, ui.describe_screen(user_lang(update)))
+    return AWAIT_DESCRIPTION
+
+
+async def save_description(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """حفظ الوصف ثم إنشاء المهمة بالنقاط المحسوبة."""
+    pending = context.user_data.pop("pending_photo", None)
+    if not pending:
+        await update.message.reply_text(_text(update, "describe_too_short"))
+        return MENU
+    description = (update.message.text or "").strip()
+    if len(description.split()) < 3:
+        await update.message.reply_text(_text(update, "describe_too_short"))
+        context.user_data["pending_photo"] = pending
+        return AWAIT_DESCRIPTION
+
+    user = update.effective_user
+    task_id = store.create_task(
         user_id=user.id,
         kind="upload",
-        file_path=str(target),
-        file_id=photo.file_id,
+        file_path=pending["path"],
+        file_id=pending["file_id"],
+        description=description,
+        category=pending["category"],
+        points=pending["points"],
+        quality_score=pending["score"],
+        quality_note=pending["note"],
+        quality_hash=pending["hash"],
     )
     store.add_message(
         source="bot",
         chat_id=update.effective_chat.id,
         sender=user.full_name,
-        text=update.message.caption or "",
+        text=description,
         media_type="photo",
-        media_file_id=photo.file_id,
+        media_file_id=pending["file_id"],
         message_ref=update.message.message_id,
     )
-    await update.message.reply_text(_text(update, "submitted"))
+    money = store.points_to_cents(pending["points"]) / 100
+    lang = user_lang(update)
+    # القرار للمالك في لوحة التحكم — هنا نخبر المستخدم فقط بأن الصورة وصلت.
+    await update.message.reply_text(
+        _text(
+            update,
+            "submitted_points",
+            points=points_text(lang, pending["points"]),
+            money=f"{money:.2f}",
+        )
+    )
+    # الصورة وصلت إلى اللوحة، فنحذفها من عند المستخدم كأنها لم تُرسل.
+    photo_message_id = context.user_data.pop("photo_message_id", None)
+    if photo_message_id:
+        try:
+            await context.bot.delete_message(
+                chat_id=update.effective_chat.id, message_id=photo_message_id
+            )
+        except Exception as error:  # pragma: no cover - يعتمد على الشبكة
+            log.warning("تعذّر حذف الصورة من المحادثة: %s", error)
+    await update.message.reply_text(_text(update, "photo_received"))
     await return_to_menu(update, context)
+    return MENU
+
+
+async def sweep_daily_penalties(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """يطبّق خصم 35% على الأيام التي لم يبلغ فيها المستخدم الحد الأدنى (بعد 24 ساعة)."""
+    for row in store.due_daily_penalties():
+        deducted = store.apply_daily_penalty(
+            row["user_id"], row["day"], row["images"], row["points"]
+        )
+        if not deducted:
+            continue
+        user = store.get_user(row["user_id"])
+        if not user:
+            continue
+        language = user["language"] if user["language"] in T else "ar"
+        try:
+            await context.bot.send_message(
+                chat_id=user["telegram_id"],
+                text=T[language]["daily_penalty_notice"].format(
+                    points=deducted, images=row["images"], min=DAILY_MIN_IMAGES
+                ),
+            )
+        except Exception as error:  # pragma: no cover - يعتمد على الشبكة
+            log.warning("تعذّر إرسال إشعار خصم اليومية: %s", error)
 
 
 async def recheck(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -499,7 +795,7 @@ async def recheck(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         await update.callback_query.answer()
         return MENU
     store.reopen_task(task_id)
-    await render(update, context, _account_screen(update))
+    await _show_account(update, context)
     await update.callback_query.message.reply_text(
         _text(update, "task_reopened_note", id=task_id[:8])
     )
@@ -636,72 +932,78 @@ def simple_command(action: str):
 
 
 async def process_commands(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """ينفّذ الأوامر المعلّقة — كل أمر بمهلة مستقلة حتى لا يوقف الطابور."""
     for command in store.pending_commands("bot"):
-        message = store.get_message(command["message_id"]) if command["message_id"] else None
-        payload = json.loads(command["payload"] or "{}")
-        action = command["action"]
         try:
-            if action == "notify":
-                user = store.get_user(int(payload["user_id"]))
-                if not user:
-                    raise ValueError("المستخدم غير موجود")
-                await context.bot.send_message(
-                    chat_id=user["telegram_id"], text=payload["text"]
-                )
-            elif action in {"notify_accepted", "notify_rejected"}:
-                user = store.get_user(int(payload["user_id"]))
-                if not user:
-                    raise ValueError("المستخدم غير موجود")
-                key = "accepted" if action == "notify_accepted" else "rejected"
-                amount = f"{payload.get('amount_cents', 0) / 100:.2f}"
-                await context.bot.send_message(
-                    chat_id=user["telegram_id"],
-                    text=T[user["language"]][key].format(amount=amount),
-                )
-            elif action == "recheck_notify":
-                user = store.get_user(int(payload["user_id"]))
-                if not user:
-                    raise ValueError("المستخدم غير موجود")
-                await context.bot.send_message(
-                    chat_id=user["telegram_id"], text=T[user["language"]]["reopened"]
-                )
-            elif not message:
-                raise ValueError("الرسالة غير موجودة")
-            elif action == "reply":
-                await context.bot.send_message(
-                    chat_id=int(message["chat_id"]),
-                    text=payload["text"],
-                    reply_to_message_id=int(message["message_ref"]),
-                )
-            elif action == "save":
-                if not message["media_file_id"]:
-                    raise ValueError("لا يوجد مرفق لهذه الرسالة")
-                telegram_file = await context.bot.get_file(message["media_file_id"])
-                suffix = Path(telegram_file.file_path or "").suffix
-                target = store.MEDIA_DIR / f"{message['id'][:8]}_{command['id']}{suffix}"
-                await telegram_file.download_to_drive(target)
-                store.set_media_path(message["id"], str(target))
-            elif action == "forward":
-                if not FORWARD_CHAT_ID:
-                    raise ValueError("FORWARD_CHAT_ID غير مضبوط في .env")
-                await context.bot.forward_message(
-                    chat_id=int(FORWARD_CHAT_ID),
-                    from_chat_id=int(message["chat_id"]),
-                    message_id=int(message["message_ref"]),
-                )
-            elif action == "delete":
-                await context.bot.delete_message(
-                    chat_id=int(message["chat_id"]),
-                    message_id=int(message["message_ref"]),
-                )
-            elif action == "mark":
-                store.set_message_status(message["id"], "done")
-            else:
-                raise ValueError(f"إجراء غير معروف: {action}")
-            store.finish_command(command["id"], True, "تم")
+            await asyncio.wait_for(_run_command(context, command), timeout=COMMAND_TIMEOUT)
+        except asyncio.TimeoutError:
+            log.warning("انتهت مهلة الأمر %s (%s)", command["id"], command["action"])
+            store.finish_command(command["id"], False, "انتهت المهلة")
         except Exception as exc:
             log.warning("فشل الأمر %s: %s", command["id"], exc)
             store.finish_command(command["id"], False, str(exc))
+
+
+async def _run_command(context: ContextTypes.DEFAULT_TYPE, command: dict) -> None:
+    message = store.get_message(command["message_id"]) if command["message_id"] else None
+    payload = json.loads(command["payload"] or "{}")
+    action = command["action"]
+    if action == "notify":
+        user = store.get_user(int(payload["user_id"]))
+        if not user:
+            raise ValueError("المستخدم غير موجود")
+        await context.bot.send_message(chat_id=user["telegram_id"], text=payload["text"])
+    elif action in {"notify_accepted", "notify_rejected"}:
+        user = store.get_user(int(payload["user_id"]))
+        if not user:
+            raise ValueError("المستخدم غير موجود")
+        key = "accepted" if action == "notify_accepted" else "rejected"
+        amount = f"{payload.get('amount_cents', 0) / 100:.2f}"
+        await context.bot.send_message(
+            chat_id=user["telegram_id"],
+            text=T[user["language"]][key].format(amount=amount),
+        )
+    elif action == "recheck_notify":
+        user = store.get_user(int(payload["user_id"]))
+        if not user:
+            raise ValueError("المستخدم غير موجود")
+        await context.bot.send_message(
+            chat_id=user["telegram_id"], text=T[user["language"]]["reopened"]
+        )
+    elif not message:
+        raise ValueError("الرسالة غير موجودة")
+    elif action == "reply":
+        await context.bot.send_message(
+            chat_id=int(message["chat_id"]),
+            text=payload["text"],
+            reply_to_message_id=int(message["message_ref"]),
+        )
+    elif action == "save":
+        if not message["media_file_id"]:
+            raise ValueError("لا يوجد مرفق لهذه الرسالة")
+        telegram_file = await context.bot.get_file(message["media_file_id"])
+        suffix = Path(telegram_file.file_path or "").suffix
+        target = store.MEDIA_DIR / f"{message['id'][:8]}_{command['id']}{suffix}"
+        await telegram_file.download_to_drive(target)
+        store.set_media_path(message["id"], str(target))
+    elif action == "forward":
+        if not FORWARD_CHAT_ID:
+            raise ValueError("FORWARD_CHAT_ID غير مضبوط في .env")
+        await context.bot.forward_message(
+            chat_id=int(FORWARD_CHAT_ID),
+            from_chat_id=int(message["chat_id"]),
+            message_id=int(message["message_ref"]),
+        )
+    elif action == "delete":
+        await context.bot.delete_message(
+            chat_id=int(message["chat_id"]),
+            message_id=int(message["message_ref"]),
+        )
+    elif action == "mark":
+        store.set_message_status(message["id"], "done")
+    else:
+        raise ValueError(f"إجراء غير معروف: {action}")
+    store.finish_command(command["id"], True, "تم")
 
 
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -745,7 +1047,10 @@ def build_application():
         CallbackQueryHandler(act_withdraw, pattern="^act:withdraw$"),
         CallbackQueryHandler(act_help, pattern="^act:help$"),
         CallbackQueryHandler(act_change_wallet, pattern="^act:change_wallet$"),
-        CallbackQueryHandler(share_link, pattern="^share$"),
+        CallbackQueryHandler(pick_category, pattern="^cat:"),
+        CallbackQueryHandler(pick_theme, pattern="^theme:"),
+        CallbackQueryHandler(pick_gender, pattern="^gender:"),
+        CallbackQueryHandler(noop, pattern="^noop$"),
         CallbackQueryHandler(recheck, pattern="^recheck:"),
     ]
     change_handlers = common_handlers + [
@@ -768,7 +1073,10 @@ def build_application():
             LANGUAGE: wizard_handlers,
             WALLET: wizard_handlers,
             WALLET_ADDRESS: wizard_handlers
-            + [MessageHandler(filters.TEXT & ~filters.COMMAND, save_wallet_address)],
+            + [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, save_wallet_address),
+                MessageHandler(filters.PHOTO, on_account_photo),
+            ],
             TERMS: wizard_handlers,
             MENU: menu_handlers + [MessageHandler(filters.PHOTO, on_photo_upload)],
             AWAIT_CAPTION: common_handlers
@@ -777,7 +1085,17 @@ def build_application():
             + [MessageHandler(filters.TEXT & ~filters.COMMAND, save_withdraw)],
             CHANGE_WALLET: change_handlers,
             CHANGE_ADDRESS: common_handlers
-            + [MessageHandler(filters.TEXT & ~filters.COMMAND, save_wallet_address)],
+            + [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, save_wallet_address),
+                MessageHandler(filters.PHOTO, on_account_photo),
+            ],
+            ACCESS: [MessageHandler(filters.TEXT & ~filters.COMMAND, on_access_code)],
+            GENDER: [
+                CallbackQueryHandler(pick_gender, pattern="^gender:"),
+                CallbackQueryHandler(open_menu, pattern="^menu$"),
+            ],
+            AWAIT_DESCRIPTION: common_handlers
+            + [MessageHandler(filters.TEXT & ~filters.COMMAND, save_description)],
         },
         fallbacks=[],
         allow_reentry=True,
@@ -794,6 +1112,7 @@ def build_application():
     application.add_handler(CommandHandler("delete", simple_command("delete")))
     application.add_error_handler(on_error)
     application.job_queue.run_repeating(process_commands, interval=2, first=1)
+    application.job_queue.run_repeating(sweep_daily_penalties, interval=1800, first=120)
     return application
 
 
