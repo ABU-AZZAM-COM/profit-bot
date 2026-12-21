@@ -109,6 +109,7 @@ PAGE = r"""<!doctype html>
     <button data-tab="users">المستخدمون</button>
     <button data-tab="codes">أكواد الدخول</button>
     <button data-tab="categories">أنواع الصور</button>
+    <button data-tab="audit">سجل العمليات</button>
   </nav>
 
   <div id="tasks" class="tab"></div>
@@ -118,14 +119,16 @@ PAGE = r"""<!doctype html>
   <div id="users" class="tab hidden"></div>
   <div id="codes" class="tab hidden"></div>
   <div id="categories" class="tab hidden"></div>
+  <div id="audit" class="tab hidden"></div>
 </main>
 <div id="toast"></div>
 
 <script>
 const $ = id => document.getElementById(id);
-const state = {tab:'tasks', status:'pending', category:'', query:''};
+const state = {tab:'tasks', status:'pending', category:'', query:'', selected:new Set()};
 let WRONG_CATEGORY_REASON = 'ليست ضمن القسم المخصص';
 let WRONG_CATEGORY_PENALTY = 2000;
+let POINTS_PER_DOLLAR = 45;
 
 /* لا نعيد بناء القائمة إلا إذا تغيّرت البيانات — حتى لا تُبطل الأزرار
    أثناء تحضير النقر (المتصفح يستبدل عناصر DOM عند إعادة الرسم). */
@@ -178,11 +181,12 @@ function isTyping(){
 async function load(){
   const stats = await api('/api/stats');
   WRONG_CATEGORY_PENALTY = stats.wrong_category_penalty_cents || 0;
+  POINTS_PER_DOLLAR = stats.points_per_dollar || 45;
   $('stats').innerHTML = [
     ['brand','⏳','مهام قيد المراجعة', stats.pending_tasks, ''],
     ['warn','🔸','نقاط قيد المراجعة', stats.pending_points, 'نقطة'],
     ['ok','✅','مقبولة', stats.accepted_today, ''],
-    ['','💰','نقاط مصروفة', stats.paid_points, 'نقطة'],
+    ['','💰','نقاط مقبولة', stats.paid_points, 'نقطة'],
     ['','👥','المستخدمون', stats.users, ''],
     ['','🏦','سحوبات معلّقة', stats.pending_withdrawals, ''],
   ].map(s=>`<div class="stat ${s[0]}"><div class="k"><span>${s[1]}</span><span>${s[2]}</span></div><div class="v">${s[3]} <small>${s[4]||''}</small></div></div>`).join('');
@@ -200,6 +204,7 @@ async function renderTab(){
   if(state.tab==='users') return renderUsers();
   if(state.tab==='codes') return renderCodes();
   if(state.tab==='categories') return renderCategories();
+  if(state.tab==='audit') return renderAudit();
 }
 
 /* ------------------------------------------------------------ المهام */
@@ -209,7 +214,7 @@ async function renderTasks(){
   const query = state.query ? `&query=${encodeURIComponent(state.query)}` : '';
   const data = await api(`/api/tasks?status=${encodeURIComponent(state.status)}&category=${encodeURIComponent(state.category)}${query}`);
   const signature = JSON.stringify([
-    state.status, state.category, state.query,
+    state.status, state.category, state.query, [...state.selected].sort(),
     ...data.items.map(t=>[t.id,t.status,t.points,t.reviewer_note,t.quality_score,t.description]),
   ]);
   if(!changed('tasks', signature)) return;
@@ -241,9 +246,15 @@ async function renderTasks(){
                oninput="state.query=this.value" onkeyup="if(event.key==='Enter')load()">
       </label>
       <button class="act ghost" onclick="load()">بحث</button>
+      <button class="act ok" onclick="bulkReview('accepted')">قبول المحدد</button>
+      <button class="act danger" onclick="bulkReview('rejected')">رفض المحدد</button>
+      <span class="muted" id="selCount">${state.selected.size} محدد</span>
     </div>` +
     (data.items.length ? `<div class="grid">` + data.items.map(t=>`
       <div class="card">
+        ${t.status==='pending' ? `<label class="badge" title="تحديد للمراجعة الجماعية">
+          <input type="checkbox" ${state.selected.has(t.id)?'checked':''}
+                 onchange="toggleSelect('${t.id}',this.checked)"> تحديد</label>` : ''}
         ${t.image_path ? `<img src="${mediaUrl(t.image_path)}" loading="lazy">` : ''}
         <div class="meta">
           <code>${esc(t.id.slice(0,8))}</code>
@@ -275,6 +286,24 @@ async function renderTasks(){
       </div>`).join('') + `</div>` : `<div class="empty">لا توجد مهام في هذه الحالة.</div>`);
 }
 
+function toggleSelect(id, checked){
+  if(checked) state.selected.add(id); else state.selected.delete(id);
+  const counter = $('selCount');
+  if(counter) counter.textContent = state.selected.size+' محدد';
+}
+async function bulkReview(decision){
+  if(!state.selected.size) return toast('اختر مهاماً أولاً','err');
+  const ids = [...state.selected];
+  const label = decision==='accepted' ? 'قبول' : 'رفض';
+  if(!confirm(`سيتم ${label} ${ids.length} مهمة وإشعار أصحابها. متابعة؟`)) return;
+  try{
+    const res = await api('/api/tasks/bulk-review',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({task_ids:ids, decision, note:''})});
+    toast(`تم ${label} ${res.done} مهمة${res.failed?` — فشل ${res.failed}`:''}`, res.failed?'err':'ok');
+    state.selected.clear();
+    load();
+  }catch(e){}
+}
 async function review(id, decision){
   const note = (document.getElementById('note-'+id) || {}).value || '';
   const pointsField = document.getElementById('points-'+id);
@@ -286,6 +315,7 @@ async function review(id, decision){
   if(decision==='rejected' && !Number.isNaN(penaltyPoints) && penaltyPoints > 0){
     body.penalty_points = penaltyPoints;
   }
+  if(!confirm(decision==='accepted' ? 'قبول المهمة وإشعار المستخدم؟' : 'رفض المهمة وإشعار المستخدم؟')) return;
   try{
     const res = await api('/api/tasks/review',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify(body)});
@@ -413,6 +443,7 @@ async function renderWithdrawals(){
     </div></div>`).join('') : `<div class="empty">لا توجد طلبات سحب.</div>`;
 }
 async function wdStatus(id, status){
+  if(!confirm(status==='paid' ? 'تأكيد دفع طلب السحب؟' : 'رفض الطلب وإرجاع المبلغ لرصيد المستخدم؟')) return;
   try{ await api(`/api/withdrawals/${id}?status=${status}`,{method:'PATCH'}); toast('تم التحديث','ok'); load(); }catch(e){}
 }
 
@@ -470,6 +501,7 @@ async function setBalance(id, mode){
   const dollars = parseFloat(amountEl ? amountEl.value : '0') || 0;
   const body = {mode, amount: Math.round(dollars*100), reason: reasonEl ? reasonEl.value : ''};
   if(mode==='clear' && !confirm('تصفير رصيد المستخدم بالكامل؟')) return;
+  if(mode!=='clear' && !confirm(`تعديل رصيد المستخدم إلى ${dollars.toFixed(2)}$؟ سيُسجّل في سجل العمليات.`)) return;
   try{
     const res = await api(`/api/users/${id}/balance`,{method:'PATCH',headers:{'Content-Type':'application/json'},
       body:JSON.stringify(body)});
@@ -478,6 +510,7 @@ async function setBalance(id, mode){
   }catch(e){}
 }
 async function toggleBan(id, banned){
+  if(!confirm(banned ? 'إيقاف هذا المستخدم عن استخدام البوت؟' : 'إلغاء إيقاف هذا المستخدم؟')) return;
   try{ await api(`/api/users/${id}?banned=${banned}`,{method:'PATCH'}); load(); }catch(e){}
 }
 
@@ -519,7 +552,7 @@ async function deleteCode(code){
 async function renderCategories(){
   const cats = await api('/api/categories');
   $('categories').innerHTML = `<div class="card">
-      <div class="meta">أنواع الصور ونقاطها — كل ${stats.points_per_dollar||45} نقطة = 1$. الحد اليومي 0 يعني بلا حد.</div>
+      <div class="meta">أنواع الصور ونقاطها — كل ${POINTS_PER_DOLLAR} نقطة = 1$. الحد اليومي 0 يعني بلا حد.</div>
       <div class="form-grid">
         <input id="catKey" placeholder="المفتاح (english_key)">
         <input id="catLabel" placeholder="الاسم بالعربية">
@@ -563,6 +596,21 @@ async function deleteCategory(key){
   try{ await api(`/api/categories/${encodeURIComponent(key)}`,{method:'DELETE'}); toast('تم الحذف','ok'); load(); }catch(e){}
 }
 
+/* ------------------------------------------------------------ سجل العمليات */
+async function renderAudit(){
+  const data = await api('/api/audit');
+  const signature = JSON.stringify(data.items.map(x=>x.id));
+  if(!changed('audit', signature)) return;
+  $('audit').innerHTML = `<div class="card">
+      <div class="meta">كل عملية حساسة نفّذتها من اللوحة تُسجّل هنا مع وقتها وهدفها.</div>
+    </div>` + (data.items.length ? data.items.map(x=>`
+      <div class="card">
+        <div class="meta"><span class="badge info">${esc(x.action)}</span>
+          <span class="badge">${esc(x.target||'—')}</span> — ${esc(x.created_at)}</div>
+        <div class="desc">${esc(x.detail||'—')}</div>
+      </div>`).join('') : `<div class="empty">لا توجد عمليات مسجّلة بعد.</div>`);
+}
+
 /* ------------------------------------------------------------ التشغيل */
 document.querySelectorAll('#tabs button').forEach(b=>b.onclick = ()=>{
   document.querySelectorAll('#tabs button').forEach(x=>x.classList.remove('active'));
@@ -573,8 +621,14 @@ document.querySelectorAll('#tabs button').forEach(b=>b.onclick = ()=>{
   load();
 });
 
-load();
-setInterval(load, 4000);
+load().catch(()=>{});
+setInterval(async()=>{
+  if(document.hidden || isTyping()) return;
+  try{ await load(); }catch(e){}
+}, 4000);
+document.addEventListener('visibilitychange', ()=>{
+  if(!document.hidden) load().catch(()=>{});
+});
 </script>
 </body>
 </html>"""
@@ -617,6 +671,12 @@ def stats() -> dict:
     }
 
 
+@app.get("/api/audit")
+def audit() -> dict:
+    """سجل العمليات الحساسة التي نفّذها المالك من اللوحة."""
+    return {"items": store.list_admin_actions(limit=200)}
+
+
 @app.get("/api/messages")
 def messages() -> dict:
     return {"items": store.list_messages(limit=100), "stats": store.stats()}
@@ -635,6 +695,7 @@ def action(body: dict) -> dict:
     if name == "reply" and not str(payload.get("text", "")).strip():
         raise HTTPException(status_code=400, detail="نص الرد مطلوب")
     command_id = store.add_command(message_id, message["source"], name, payload)
+    store.add_admin_action("إجراء وارد", message_id, name)
     return {"ok": True, "command_id": command_id}
 
 
@@ -665,45 +726,22 @@ def tasks(status: str | None = None, category: str = "", query: str = "") -> dic
     return {"items": items}
 
 
-@app.post("/api/tasks/review")
-def review_task(body: dict) -> dict:
-    task_id = str(body.get("task_id", ""))
-    decision = str(body.get("decision", ""))
-    if decision not in {"accepted", "rejected"}:
-        raise HTTPException(status_code=400, detail="قرار غير معروف")
-    note = str(body.get("note", "")).strip()
-    if not store.get_task(task_id):
-        raise HTTPException(status_code=404, detail="المهمة غير موجودة")
-    points = body.get("points")
-    if points is not None:
-        try:
-            points = int(points)
-        except (TypeError, ValueError):
-            points = None
+def _review_and_notify(
+    task_id: str, decision: str, note: str, points, penalty_cents: int
+) -> tuple[dict | None, str | None]:
+    """مراجعة مهمة واحدة وإشعار صاحبها؛ تُعيد (النتيجة، سبب الفشل)."""
     existing = store.get_task(task_id)
+    if not existing:
+        return None, "not_found"
     requested_points = existing["points"] if points is None else max(0, int(points))
-    penalty_cents = 0
-    if decision == "rejected":
-        try:
-            penalty_points = int(body.get("penalty_points", 0))
-        except (TypeError, ValueError):
-            penalty_points = 0
-        penalty_points = max(0, min(penalty_points, 1000))
-        penalty_cents = store.points_to_cents(penalty_points)
-        if not penalty_cents:
-            try:
-                penalty_cents = max(0, int(body.get("penalty_cents", 0)))
-            except (TypeError, ValueError):
-                penalty_cents = 0
-        penalty_cents = min(penalty_cents, WRONG_CATEGORY_PENALTY_CENTS * 5)
     task = store.review_task(task_id, decision, note, points, penalty_cents)
     if not task:
-        raise HTTPException(status_code=409, detail="تمت مراجعة هذه المهمة مسبقاً")
+        return None, "already_reviewed"
     from bot_adapter import T
 
     user = store.get_user(task["user_id"])
     if not user:
-        raise HTTPException(status_code=404, detail="المستخدم غير موجود")
+        return None, "user_missing"
     language = user["language"] if user["language"] in T else "ar"
     amount = f"{task['reward_cents'] / 100:.2f}"
     daily_penalty = max(0, requested_points - task.get("points", 0))
@@ -737,14 +775,84 @@ def review_task(body: dict) -> dict:
         "notify",
         {"user_id": task["user_id"], "text": text},
     )
-    return {
-        "ok": True,
-        "status": decision,
-        "points": task.get("points", 0),
-        "amount": amount,
-        "penalty_cents": penalty_cents,
-        "daily_penalty_points": daily_penalty if decision == "accepted" else 0,
-    }
+    store.add_admin_action(
+        "مراجعة مهمة",
+        task_id,
+        f"{decision} — {task.get('points', 0)} نقطة — {note or 'بدون ملاحظة'}",
+    )
+    return (
+        {
+            "ok": True,
+            "status": decision,
+            "points": task.get("points", 0),
+            "amount": amount,
+            "penalty_cents": penalty_cents,
+            "daily_penalty_points": daily_penalty if decision == "accepted" else 0,
+        },
+        None,
+    )
+
+
+@app.post("/api/tasks/review")
+def review_task(body: dict) -> dict:
+    task_id = str(body.get("task_id", ""))
+    decision = str(body.get("decision", ""))
+    if decision not in {"accepted", "rejected"}:
+        raise HTTPException(status_code=400, detail="قرار غير معروف")
+    note = str(body.get("note", "")).strip()
+    if not store.get_task(task_id):
+        raise HTTPException(status_code=404, detail="المهمة غير موجودة")
+    points = body.get("points")
+    if points is not None:
+        try:
+            points = int(points)
+        except (TypeError, ValueError):
+            points = None
+    penalty_cents = 0
+    if decision == "rejected":
+        try:
+            penalty_points = int(body.get("penalty_points", 0))
+        except (TypeError, ValueError):
+            penalty_points = 0
+        penalty_points = max(0, min(penalty_points, 1000))
+        penalty_cents = store.points_to_cents(penalty_points)
+        if not penalty_cents:
+            try:
+                penalty_cents = max(0, int(body.get("penalty_cents", 0)))
+            except (TypeError, ValueError):
+                penalty_cents = 0
+        penalty_cents = min(penalty_cents, WRONG_CATEGORY_PENALTY_CENTS * 5)
+    result, error = _review_and_notify(task_id, decision, note, points, penalty_cents)
+    if error == "not_found":
+        raise HTTPException(status_code=404, detail="المهمة غير موجودة")
+    if error == "already_reviewed":
+        raise HTTPException(status_code=409, detail="تمت مراجعة هذه المهمة مسبقاً")
+    if error:
+        raise HTTPException(status_code=404, detail="المستخدم غير موجود")
+    return result
+
+
+@app.post("/api/tasks/bulk-review")
+def bulk_review(body: dict) -> dict:
+    """مراجعة عدة مهام دفعة واحدة؛ كل مهمة تُقيّم على حدة ولا يُفشل الباقي."""
+    ids = body.get("task_ids")
+    if not isinstance(ids, list) or not ids:
+        raise HTTPException(status_code=400, detail="اختر مهمة واحدة على الأقل")
+    decision = str(body.get("decision", ""))
+    if decision not in {"accepted", "rejected"}:
+        raise HTTPException(status_code=400, detail="قرار غير معروف")
+    note = str(body.get("note", "")).strip()
+    done = failed = 0
+    for raw in ids[:100]:
+        task_id = str(raw)
+        existing = store.get_task(task_id)
+        points = existing["points"] if existing else None
+        result, error = _review_and_notify(task_id, decision, note, points, 0)
+        if error:
+            failed += 1
+        else:
+            done += 1
+    return {"ok": True, "done": done, "failed": failed}
 
 
 @app.delete("/api/tasks/{task_id}")
@@ -762,6 +870,7 @@ def task_delete(task_id: str) -> dict:
                 file_path.unlink()
         except OSError:
             pass
+    store.add_admin_action("حذف مهمة", task_id, "حذف من اللوحة فقط")
     return {"ok": True}
 
 
@@ -799,6 +908,11 @@ def user_balance(telegram_id: int, body: dict) -> dict:
         user = store.adjust_balance(telegram_id, amount, reason)
     if not user:
         raise HTTPException(status_code=404, detail="المستخدم غير موجود")
+    store.add_admin_action(
+        "تعديل رصيد",
+        str(telegram_id),
+        f"{mode} — {amount / 100:.2f}$ — {reason or 'بدون سبب'}",
+    )
     return {"ok": True, "balance_cents": user["balance_cents"], "logs": store.balance_logs(telegram_id)}
 
 
@@ -823,6 +937,7 @@ async def stock_upload(file: UploadFile = File(...), label: str = "") -> dict:
     target = store.STOCK_DIR / name
     target.write_bytes(content)
     stock_id = store.add_stock(str(target), label)
+    store.add_admin_action("رفع صورة مخزون", stock_id, label or "بدون وصف")
     return {"ok": True, "id": stock_id}
 
 
@@ -834,6 +949,7 @@ def stock_toggle(stock_id: str, active: int = 1) -> dict:
         )
     if not cursor.rowcount:
         raise HTTPException(status_code=404, detail="الصورة غير موجودة")
+    store.add_admin_action("تفعيل صورة مخزون" if active else "تعطيل صورة مخزون", stock_id)
     return {"ok": True}
 
 
@@ -851,6 +967,7 @@ def stock_delete(stock_id: str) -> dict:
             path.unlink()
     except OSError:
         pass
+    store.add_admin_action("حذف صورة مخزون", stock_id)
     return {"ok": True}
 
 
@@ -873,6 +990,7 @@ def user_toggle(telegram_id: int, banned: int = 1) -> dict:
         )
     if not cursor.rowcount:
         raise HTTPException(status_code=404, detail="المستخدم غير موجود")
+    store.add_admin_action("إيقاف مستخدم" if banned else "إلغاء إيقاف", str(telegram_id))
     return {"ok": True}
 
 
@@ -894,6 +1012,7 @@ def codes_add(body: dict) -> dict:
     created = store.add_access_code(code, str(body.get("label", "")), max_uses)
     if not created:
         raise HTTPException(status_code=400, detail="صيغة الكود غير صحيحة")
+    store.add_admin_action("إضافة كود", code, f"استخدامات: {max_uses}")
     return {"ok": True, "item": created}
 
 
@@ -901,6 +1020,7 @@ def codes_add(body: dict) -> dict:
 def codes_toggle(code: str, active: int = 1) -> dict:
     if not store.set_access_code_active(code, bool(active)):
         raise HTTPException(status_code=404, detail="الكود غير موجود")
+    store.add_admin_action("تفعيل كود" if active else "تعطيل كود", code)
     return {"ok": True}
 
 
@@ -908,6 +1028,7 @@ def codes_toggle(code: str, active: int = 1) -> dict:
 def codes_delete(code: str) -> dict:
     if not store.delete_access_code(code):
         raise HTTPException(status_code=404, detail="الكود غير موجود")
+    store.add_admin_action("حذف كود", code)
     return {"ok": True}
 
 
@@ -944,6 +1065,7 @@ def categories_save(body: dict) -> dict:
     )
     if not item:
         raise HTTPException(status_code=400, detail="تعذّر حفظ النوع")
+    store.add_admin_action("حفظ نوع صورة", key, f"{label} — {item['points_min']}-{item['points_max']} نقطة")
     return {"ok": True, "item": item}
 
 
@@ -951,6 +1073,7 @@ def categories_save(body: dict) -> dict:
 def categories_toggle(key: str, active: int = 1) -> dict:
     if not store.set_category_active(key, bool(active)):
         raise HTTPException(status_code=404, detail="النوع غير موجود")
+    store.add_admin_action("تفعيل نوع" if active else "تعطيل نوع", key)
     return {"ok": True}
 
 
@@ -958,6 +1081,7 @@ def categories_toggle(key: str, active: int = 1) -> dict:
 def categories_delete(key: str) -> dict:
     if not store.delete_category(key):
         raise HTTPException(status_code=404, detail="النوع غير موجود")
+    store.add_admin_action("حذف نوع", key)
     return {"ok": True}
 
 
@@ -973,6 +1097,11 @@ def withdrawal_status(withdrawal_id: int, status: str = "paid") -> dict:
     result = store.set_withdrawal_status(withdrawal_id, status)
     if not result:
         raise HTTPException(status_code=404, detail="طلب السحب غير موجود")
+    store.add_admin_action(
+        "سحب",
+        str(withdrawal_id),
+        f"{status} — مستخدم {result['user_id']} — {result['amount_cents'] / 100:.2f}$",
+    )
     return {"ok": True}
 
 

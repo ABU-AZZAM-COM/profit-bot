@@ -252,3 +252,43 @@ def test_messages_endpoint():
 def test_action_requires_known_action():
     response = client.post("/api/action", json={"message_id": "x", "action": "nope"})
     assert response.status_code == 400
+
+
+# ---------------------------------------------------------------- التحسينات
+
+
+def test_categories_tab_uses_global_points_variable():
+    page = client.get("/").text
+    assert "كل ${POINTS_PER_DOLLAR} نقطة = 1$" in page
+    assert "${stats.points_per_dollar" not in page
+    assert 'data-tab="audit"' in page
+
+
+def test_bulk_review_accepts_multiple_tasks():
+    _user()
+    ids = [
+        store.create_task(user_id=4242, kind="upload", description=f"صورة {i}", category="car", points=3)
+        for i in range(2)
+    ]
+    response = client.post(
+        "/api/tasks/bulk-review", json={"task_ids": ids, "decision": "accepted"}
+    )
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "done": 2, "failed": 0}
+    assert all(store.get_task(task_id)["status"] == "accepted" for task_id in ids)
+
+
+def test_audit_log_records_balance_and_bulk_actions():
+    _user()
+    client.patch(
+        "/api/users/4242/balance",
+        json={"mode": "add", "amount": 100, "reason": "مكافأة"},
+    )
+    task_id = store.create_task(user_id=4242, kind="upload", description="صورة", category="car", points=3)
+    client.post(
+        "/api/tasks/bulk-review", json={"task_ids": [task_id], "decision": "accepted"}
+    )
+    items = client.get("/api/audit").json()["items"]
+    actions = {item["action"] for item in items}
+    assert "تعديل رصيد" in actions
+    assert "مراجعة مهمة" in actions

@@ -233,6 +233,37 @@ def init() -> None:
             )
             """
         )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS admin_actions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                action TEXT NOT NULL,
+                target TEXT NOT NULL DEFAULT '',
+                detail TEXT,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+
+
+# ---- سجل عمليات المالك ----------------------------------------------------
+
+
+def add_admin_action(action: str, target: str = "", detail: str = "") -> None:
+    """يسجّل عملية إدارية حساسة ليتمكن المالك من مراجعتها لاحقاً من اللوحة."""
+    with connect() as connection:
+        connection.execute(
+            "INSERT INTO admin_actions (action, target, detail, created_at) VALUES (?,?,?,?)",
+            (action[:80], str(target)[:200], str(detail)[:500], _now()),
+        )
+
+
+def list_admin_actions(limit: int = 100) -> list[dict]:
+    with connect() as connection:
+        rows = connection.execute(
+            "SELECT * FROM admin_actions ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+    return [dict(row) for row in rows]
 
 
 # ---- حالة محادثة المستخدم (تنظيف الرسائل) --------------------------------
