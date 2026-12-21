@@ -93,6 +93,11 @@ T: dict[str, dict[str, str]] = {
         "btn_change_wallet": "تغيير المحفظة",
         "btn_recheck": "إعادة المراجعة",
         "btn_help": "مساعدة",
+        "keyboard_placeholder": "اختر من الأزرار السريعة…",
+        "keyboard_ready": (
+            "⌨️ الأزرار السريعة أسفل المحادثة: اضغط أي زر لفتحه مباشرة — "
+            "وكل ضغطة تنظّف ما قبلها وتعرض شاشة واحدة."
+        ),
         "help_title": "كيف تستخدم البوت",
         "help_body": (
             "1) من «إرسال صورة» أرسل صورة وستتم مراجعتها آلياً قبل احتساب نقاطها.\n"
@@ -315,6 +320,11 @@ T: dict[str, dict[str, str]] = {
         "btn_change_wallet": "Change wallet",
         "btn_recheck": "Recheck",
         "btn_help": "Help",
+        "keyboard_placeholder": "Pick from the quick buttons…",
+        "keyboard_ready": (
+            "⌨️ Quick buttons below the chat: tap any one to open it — "
+            "each tap clears the previous messages and shows one screen."
+        ),
         "help_title": "How to use the bot",
         "help_body": (
             "1) 'Upload photo' sends a photo that is reviewed automatically before its points are counted.\n"

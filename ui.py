@@ -6,7 +6,7 @@
 - الأزرار تُبنى من `i18n` فتتبدّل بلغتها بالكامل.
 """
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup
 
 from i18n import points_text, tr
 
@@ -31,6 +31,40 @@ STATUS_ICON = {"pending": "⏳", "accepted": "✅", "rejected": "❌"}
 WITHDRAWAL_ICON = {"requested": "🕒", "paid": "💸", "rejected": "↩️"}
 STATUS_KEY = {"pending": "status_pending", "accepted": "status_accepted", "rejected": "status_rejected"}
 WITHDRAWAL_KEY = {"requested": "wd_requested", "paid": "wd_paid", "rejected": "wd_rejected"}
+
+
+# لوحة الأوامر السريعة أسفل المحادثة: (أيقونة، مفتاح التسمية، الفعل)
+KEYBOARD_ROWS = (
+    (("🏠", "btn_menu", "menu"), ("💰", "btn_balance", "balance")),
+    (("⬆️", "btn_upload", "upload"), ("📝", "btn_caption", "caption")),
+    (("👤", "btn_account", "account"), ("🏦", "btn_withdraw", "withdraw")),
+    (("❓", "btn_help", "help"),),
+)
+
+
+def main_keyboard(lang: str) -> ReplyKeyboardMarkup:
+    """لوحة أوامر سريعة ثابتة للوصول إلى الأزرار بنقرة واحدة."""
+    return ReplyKeyboardMarkup(
+        [[f"{icon} {tr(lang, key)}" for icon, key, _ in row] for row in KEYBOARD_ROWS],
+        resize_keyboard=True,
+        one_time_keyboard=False,
+        input_field_placeholder=tr(lang, "keyboard_placeholder"),
+    )
+
+
+def keyboard_action(text: str, lang: str) -> str | None:
+    """يرجع الفعل المقابل لزر اللوحة السريعة (أو None إن لم يكن زراً)."""
+    text = (text or "").strip()
+    for row in KEYBOARD_ROWS:
+        for icon, key, action in row:
+            if text == f"{icon} {tr(lang, key)}":
+                return action
+    return None
+
+
+def keyboard_actions() -> list[str]:
+    """كل أفعال لوحة الأوامر السريعة — تُستخدم للتحقق من الأزرار المسجّلة."""
+    return [action for row in KEYBOARD_ROWS for _, _, action in row]
 
 
 def step_label(lang: str, step: str) -> str:

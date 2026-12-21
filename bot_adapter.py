@@ -114,6 +114,69 @@ def _text(update: Update, key: str, **kwargs) -> str:
     return tr(user_lang(update), key, **kwargs)
 
 
+# أقصى عدد رسائل البوت التي نحتفظ معرّفاتها لحذفها لاحقاً.
+MAX_TRACKED_MESSAGES = 12
+
+
+def track_message(context: ContextTypes.DEFAULT_TYPE, message_id: int | None) -> None:
+    """يحفظ معرّف رسالة البوت حتى يمكن حذفها عند تنظيف المحادثة."""
+    if not message_id:
+        return
+    ids = [mid for mid in context.user_data.get("bot_messages", []) if mid != message_id]
+    ids.append(message_id)
+    context.user_data["bot_messages"] = ids[-MAX_TRACKED_MESSAGES:]
+
+
+async def clear_previous(
+    update: Update | None, context: ContextTypes.DEFAULT_TYPE, keep_id: int | None = None
+) -> None:
+    """يحذف رسائل البوت السابقة (عدا `keep_id`) لتبقى المحادثة نظيفة.
+
+    القاعدة: في كل لحظة شاشة واحدة فقط من البوت في المحادثة؛ أي ضغطة زر
+    تمسح ما قبلها وتعرض الشاشة الجديدة مكانها.
+    """
+    ids = [
+        mid
+        for mid in context.user_data.get("bot_messages", [])
+        if mid != keep_id and mid != context.user_data.get("keyboard_message_id")
+    ]
+    if not ids:
+        return
+    context.user_data["bot_messages"] = [keep_id] if keep_id else []
+    delete = getattr(context.bot, "delete_message", None)
+    chat_id = None
+    if update is not None and getattr(update, "effective_chat", None) is not None:
+        chat_id = update.effective_chat.id
+    if chat_id is None:
+        chat_id = context.user_data.get("bot_chat_id")
+    if chat_id is None or delete is None:
+        return
+    for message_id in ids:
+        if context.user_data.get("wizard_message_id") == message_id:
+            context.user_data.pop("wizard_message_id", None)
+        try:
+            await delete(chat_id=chat_id, message_id=message_id)
+        except Exception as error:  # pragma: no cover - يعتمد على الشبكة
+            log.debug("تعذّر حذف الرسالة %s: %s", message_id, error)
+
+
+def compose_screen(text: str, context: ContextTypes.DEFAULT_TYPE) -> str:
+    """يضمّ الإشعار المعلّق أعلى الشاشة ثم يمسحه.
+
+    بدل إرسال رسالة إشعار منفصلة، ندمجها في الشاشة نفسها: شاشة واحدة
+    واضحة بدل ثلاث رسائل متتابعة.
+    """
+    notice = context.user_data.pop("pending_notice", "")
+    if notice:
+        return f"{notice}\n\n{text}"
+    return text
+
+
+def set_notice(context: ContextTypes.DEFAULT_TYPE, text: str) -> None:
+    """يضع إشعاراً يُدمج في الشاشة التالية."""
+    context.user_data["pending_notice"] = text
+
+
 def _menu_screen(update: Update) -> tuple[str, InlineKeyboardMarkup]:
     return ui.menu_screen(user_lang(update))
 
@@ -194,13 +257,16 @@ async def render(
 
     `scope="wizard"`: يحرّر رسالة المعالج نفسها فيختفي ما قبلها.
     `scope="menu"`: يحرّر الرسالة التي تحمل الزر المضغوط (شاشات القائمة).
+    في الحالتين تُحذف بقية رسائل البوت حتى تبقى المحادثة نظيفة.
     """
     text, keyboard = screen
+    text = compose_screen(text, context)
     query = update.callback_query
 
     if scope == "wizard":
         wizard_id = context.user_data.get("wizard_message_id")
         if wizard_id:
+            await clear_previous(update, context, keep_id=wizard_id)
             try:
                 await context.bot.edit_message_text(
                     chat_id=update.effective_chat.id,
@@ -208,30 +274,46 @@ async def render(
                     text=text,
                     reply_markup=keyboard,
                 )
+                track_message(context, wizard_id)
                 if query is not None:
                     await query.answer()
                 return
-            except BadRequest:
-                pass
+            except BadRequest as error:
+                if "not modified" in str(error).lower():
+                    if query is not None:
+                        await query.answer()
+                    return
+                context.user_data.pop("wizard_message_id", None)
 
     if query is not None:
+        message = query.message
+        keep_id = message.message_id if message is not None else None
+        await clear_previous(update, context, keep_id=keep_id)
         try:
             await query.edit_message_text(text, reply_markup=keyboard)
+            track_message(context, keep_id)
         except BadRequest:
-            message = query.message
             if message is not None and getattr(message, "caption", None) is not None:
                 try:
                     await query.edit_message_caption(text, reply_markup=keyboard)
+                    track_message(context, keep_id)
                 except BadRequest:
+                    await clear_previous(update, context)
                     sent = await message.reply_text(text, reply_markup=keyboard)
+                    track_message(context, sent.message_id)
                     return sent.message_id
             else:
+                await clear_previous(update, context)
                 sent = await message.reply_text(text, reply_markup=keyboard)
+                track_message(context, sent.message_id)
                 return sent.message_id
         finally:
             await query.answer()
         return None
+
+    await clear_previous(update, context)
     sent = await update.message.reply_text(text, reply_markup=keyboard)
+    track_message(context, sent.message_id)
     return sent.message_id
 
 
@@ -240,8 +322,10 @@ async def render_wizard(
 ) -> None:
     """يرسم شاشة المعالج على الرسالة نفسها ويثبّت معرّفها."""
     text, keyboard = screen
+    text = compose_screen(text, context)
     wizard_id = context.user_data.get("wizard_message_id")
     if wizard_id:
+        await clear_previous(update, context, keep_id=wizard_id)
         try:
             await context.bot.edit_message_text(
                 chat_id=update.effective_chat.id,
@@ -249,17 +333,120 @@ async def render_wizard(
                 text=text,
                 reply_markup=keyboard,
             )
+            track_message(context, wizard_id)
             if update.callback_query is not None:
                 await update.callback_query.answer()
             return
-        except BadRequest:
-            pass
+        except BadRequest as error:
+            if "not modified" in str(error).lower():
+                if update.callback_query is not None:
+                    await update.callback_query.answer()
+                return
+            context.user_data.pop("wizard_message_id", None)
     if update.message is None:
         # تحديث بزر بلا رسالة معالج معروفة: نحرّر الرسالة التي تحمل الزر.
-        await render(update, context, screen)
+        await render(update, context, (text, keyboard))
         return
+    await clear_previous(update, context)
     sent = await update.message.reply_text(text, reply_markup=keyboard)
+    track_message(context, sent.message_id)
     context.user_data["wizard_message_id"] = sent.message_id
+
+
+# ---- لوحة الأوامر السريعة -------------------------------------------------
+
+
+class KeyboardButton(filters.MessageFilter):
+    """يطابق ضغط زر من لوحة الأوامر السريعة فقط (وبلغة أي من اللغتين)."""
+
+    def filter(self, message) -> bool:
+        text = (getattr(message, "text", None) or "").strip()
+        if not text:
+            return False
+        return any(ui.keyboard_action(text, lang) is not None for lang in ("ar", "en"))
+
+
+async def ensure_quick_keyboard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """يرسل لوحة الأوامر السريعة (رسالة دائمة) مرة واحدة أو عند تغيّر اللغة.
+
+    الرسالة التي تحمل اللوحة لا تُحذف أبداً مع تنظيف المحادثة، لأن حذفها
+    يزيل لوحة الأزرار من أسفل المحادثة عند المستخدم.
+    """
+    lang = user_lang(update)
+    signature = f"keyboard:{lang}"
+    if context.user_data.get("keyboard_signature") == signature:
+        return
+    context.user_data["keyboard_signature"] = signature
+    chat_id = update.effective_chat.id
+    try:
+        sent = await context.bot.send_message(
+            chat_id=chat_id,
+            text=tr(lang, "keyboard_ready"),
+            reply_markup=ui.main_keyboard(lang),
+        )
+    except Exception as error:  # pragma: no cover - يعتمد على الشبكة
+        log.warning("تعذّر إرسال اللوحة السريعة: %s", error)
+        return
+    # لا نتتبّعها في bot_messages حتى لا يحذفها تنظيف المحادثة.
+    context.user_data["keyboard_message_id"] = getattr(sent, "message_id", None)
+
+
+async def dispatch_action(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, action: str
+) -> int:
+    """ينفّذ فعل زر اللوحة السريعة: شاشة واحدة جديدة، وكل ما قبلها يُمسح."""
+    # أي خطوة نصية معلّقة تُلغى حتى لا يُفسّر ما يكتبه المستخدم بعد ذلك خطأً.
+    for key in (
+        "caption_stock_id",
+        "pending_photo",
+        "photo_message_id",
+        "category",
+        "withdraw_amount",
+        "change_wallet",
+    ):
+        context.user_data.pop(key, None)
+
+    if action == "balance":
+        await render(update, context, _balance_screen(update, context))
+        return MENU
+    if action == "upload":
+        return await act_upload(update, context)
+    if action == "caption":
+        return await _send_caption_photo(update, context)
+    if action == "account":
+        await render(update, context, _account_screen(update))
+        return MENU
+    if action == "withdraw":
+        await render(update, context, _withdraw_screen(update))
+        return AWAIT_WITHDRAW
+    if action == "help":
+        await render(update, context, ui.help_screen(user_lang(update)))
+        return MENU
+    await render(update, context, _menu_screen(update))
+    return MENU
+
+
+async def handle_keyboard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int | None:
+    """ضغط زر من لوحة الأوامر السريعة — يفتح الشاشة مباشرة وينظّف ما قبلها."""
+    text = (update.message.text or "").strip()
+    action = ui.keyboard_action(text, user_lang(update))
+    if action is None:
+        for candidate in ("ar", "en"):
+            action = ui.keyboard_action(text, candidate)
+            if action is not None:
+                break
+    if action is None:
+        return None
+
+    user = store.get_user(update.effective_user.id)
+    if not user or not user["consent_at"] or not store.is_authorized(update.effective_user.id):
+        # أثناء التسجيل: لا شيء يُفتح من اللوحة، وتبقى الخطوة كما هي.
+        return None
+
+    state = await dispatch_action(update, context, action)
+    # إن كانت اللوحة لم تُرسل بعد (بعد إعادة تشغيل البوت) نعيد إرسالها.
+    await ensure_quick_keyboard(update, context)
+    return state
 
 
 # ---- التسجيل --------------------------------------------------------------
@@ -267,6 +454,7 @@ async def render_wizard(
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     user = update.effective_user
+    context.user_data["bot_chat_id"] = update.effective_chat.id
     referred_by = None
     if context.args and context.args[0].lstrip("-").isdigit():
         candidate = int(context.args[0])
@@ -276,13 +464,16 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     current = store.get_user(user.id)
     lang = lang_of(current["language"] if current else None)
     if current and current["banned"]:
-        await update.message.reply_text(tr(lang, "banned"))
+        sent = await update.message.reply_text(tr(lang, "banned"))
+        track_message(context, sent.message_id)
         return ConversationHandler.END
     if current and current["consent_at"] and store.is_authorized(user.id):
         await render(update, context, _menu_screen(update))
+        await ensure_quick_keyboard(update, context)
         return MENU
     text, keyboard = ui.start_screen(lang)
     sent = await update.message.reply_text(text, reply_markup=keyboard)
+    track_message(context, sent.message_id)
     context.user_data["wizard_message_id"] = sent.message_id
     return START
 
@@ -292,6 +483,7 @@ async def _after_access(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     user = store.get_user(update.effective_user.id)
     if user and user["consent_at"]:
         await render_wizard(update, context, _menu_screen(update))
+        await ensure_quick_keyboard(update, context)
         return MENU
     await render_wizard(update, context, ui.language_screen(user_lang(update)))
     return LANGUAGE
@@ -312,7 +504,8 @@ async def on_access_code(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     user = update.effective_user
     attempts = int(context.user_data.get("access_attempts", 0))
     if attempts >= MAX_ACCESS_ATTEMPTS:
-        await update.message.reply_text(_text(update, "access_locked"))
+        sent = await update.message.reply_text(_text(update, "access_locked"))
+        track_message(context, sent.message_id)
         return ACCESS
 
     ok, reason = store.redeem_access_code((update.message.text or "").strip(), user.id)
@@ -328,9 +521,10 @@ async def on_access_code(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         "disabled": "access_disabled",
         "exhausted": "access_exhausted",
     }.get(reason, "access_invalid")
-    await update.message.reply_text(
+    sent = await update.message.reply_text(
         _text(update, key) + "\n" + _text(update, "access_attempts", left=MAX_ACCESS_ATTEMPTS - attempts)
     )
+    track_message(context, sent.message_id)
     return ACCESS
 
 
@@ -362,13 +556,14 @@ async def _apply_address(update: Update, context: ContextTypes.DEFAULT_TYPE, raw
     state = CHANGE_ADDRESS if context.user_data.get("change_wallet") else WALLET_ADDRESS
     reason = wallets.validate(wallet_type, address)
     if reason:
-        await update.message.reply_text(
+        sent = await update.message.reply_text(
             _text(update, "address_invalid", reason=_text(update, f"address_reason_{reason}"))
         )
+        track_message(context, sent.message_id)
         return state
     store.set_wallet(update.effective_user.id, wallet_type, address)
     if context.user_data.pop("change_wallet", False):
-        await update.message.reply_text(_text(update, "wallet_changed"))
+        set_notice(context, _text(update, "wallet_changed"))
         await render(update, context, _account_screen(update))
         return MENU
     await render_wizard(update, context, ui.terms_screen(user_lang(update)))
@@ -382,13 +577,15 @@ async def save_wallet_address(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 async def on_account_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """صورة في خطوة العنوان: نوجّه المستخدم لإرسال الكود نصياً (باركود شام كاش ليس QR قياسي)."""
-    await update.message.reply_text(_text(update, "account_send_text"))
+    sent = await update.message.reply_text(_text(update, "account_send_text"))
+    track_message(context, sent.message_id)
 
 
 async def agree(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """قبول الشروط → القائمة الرئيسية."""
+    """قبول الشروط → القائمة الرئيسية + لوحة الأوامر السريعة."""
     store.complete_onboarding(update.effective_user.id)
     await render_wizard(update, context, _menu_screen(update))
+    await ensure_quick_keyboard(update, context)
     return MENU
 
 
@@ -429,6 +626,7 @@ async def return_to_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     """يعيد المستخدم إلى القائمة الرئيسية (كل شاشة فرعية تنتهي هنا)."""
     scope = "wizard" if context.user_data.get("wizard_message_id") else "menu"
     await render(update, context, _menu_screen(update), scope=scope)
+    await ensure_quick_keyboard(update, context)
 
 
 # ---- القائمة والYgentry subsidiary ----------------------------------------
@@ -437,15 +635,18 @@ async def return_to_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 async def menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     user = store.get_user(update.effective_user.id)
     if not user or not user["consent_at"]:
-        await update.message.reply_text(_text(update, "no_wallet"))
+        sent = await update.message.reply_text(_text(update, "no_wallet"))
+        track_message(context, sent.message_id)
         return ConversationHandler.END
     await render(update, context, _menu_screen(update))
+    await ensure_quick_keyboard(update, context)
     return MENU
 
 
 async def open_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """زر «القائمة» في الشاشات الفرعية."""
     await render(update, context, _menu_screen(update))
+    await ensure_quick_keyboard(update, context)
     return MENU
 
 
@@ -534,16 +735,20 @@ async def pick_category(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
         used = store.daily_category_usage(update.effective_user.id, key)
         if used >= limit:
             await update.callback_query.answer()
-            await update.callback_query.message.reply_text(
+            sent = await update.callback_query.message.reply_text(
                 _text(update, "category_limit_reached", limit=limit)
             )
+            track_message(context, sent.message_id)
             return MENU
 
     if not _is_unlimited_type(category) and store.category_sent_recently(
         update.effective_user.id, key
     ):
         await update.callback_query.answer()
-        await update.callback_query.message.reply_text(_text(update, "category_already_sent"))
+        sent = await update.callback_query.message.reply_text(
+            _text(update, "category_already_sent")
+        )
+        track_message(context, sent.message_id)
         return MENU
 
     context.user_data["category"] = key
@@ -559,23 +764,32 @@ async def noop(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     return MENU
 
 
-async def act_caption(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+async def _send_caption_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """يرسل صورة من المخزون ليعتمدها المستخدم ويكتب لها وصفاً."""
     images = store.list_stock(active_only=True)
     if not images:
+        set_notice(context, _text(update, "no_stock"))
         await return_to_menu(update, context)
-        await update.callback_query.message.reply_text(_text(update, "no_stock"))
         return MENU
     image = images[0]
     context.user_data["caption_stock_id"] = image["id"]
-    # نجيب على الزر فوراً حتى لا يبقى مؤشر التحميل معلّقاً أثناء رفع الصورة.
-    await update.callback_query.answer()
+    # الصورة تصبح الشاشة الحالية: كل ما قبلها يُمسح.
+    await clear_previous(update, context)
     with open(image["file_path"], "rb") as photo:
-        await update.callback_query.message.reply_photo(
+        sent = await context.bot.send_photo(
+            chat_id=update.effective_chat.id,
             photo=photo,
             caption=tr(user_lang(update), "caption_body"),
             reply_markup=InlineKeyboardMarkup([[ui.menu_button(user_lang(update))]]),
         )
+    track_message(context, getattr(sent, "message_id", None))
     return AWAIT_CAPTION
+
+
+async def act_caption(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    # نجيب على الزر فوراً حتى لا يبقى مؤشر التحميل معلّقاً أثناء رفع الصورة.
+    await update.callback_query.answer()
+    return await _send_caption_photo(update, context)
 
 
 async def act_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -628,7 +842,8 @@ async def save_caption(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     description = (update.message.text or "").strip()
     stock_id = context.user_data.pop("caption_stock_id", None)
     if not stock_id or not description:
-        await update.message.reply_text(_text(update, "caption_body"))
+        sent = await update.message.reply_text(_text(update, "caption_body"))
+        track_message(context, sent.message_id)
         return AWAIT_CAPTION
     store.create_task(
         user_id=update.effective_user.id,
@@ -637,13 +852,14 @@ async def save_caption(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
         description=description,
         points=CAPTION_POINTS,
     )
-    await update.message.reply_text(
+    set_notice(
+        context,
         _text(
             update,
             "submitted_points",
             points=points_text(user_lang(update), CAPTION_POINTS),
             money=f"{store.points_to_cents(CAPTION_POINTS) / 100:.2f}",
-        )
+        ),
     )
     await return_to_menu(update, context)
     return MENU
@@ -655,12 +871,13 @@ async def on_photo_upload(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if not current or not current["consent_at"]:
         return
     if current["banned"]:
-        await update.message.reply_text(_text(update, "banned"))
+        sent = await update.message.reply_text(_text(update, "banned"))
+        track_message(context, sent.message_id)
         return
 
     category_key = context.user_data.pop("category", None)
     if not category_key:
-        await update.message.reply_text(_text(update, "category_pick_first"))
+        set_notice(context, _text(update, "category_pick_first"))
         await act_upload(update, context)
         return
 
@@ -668,7 +885,10 @@ async def on_photo_upload(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     limit = category["daily_limit"] if category else 0
     used = store.daily_category_usage(user.id, category_key)
     if limit and used >= limit:
-        await update.message.reply_text(_text(update, "category_limit_reached", limit=limit))
+        sent = await update.message.reply_text(
+            _text(update, "category_limit_reached", limit=limit)
+        )
+        track_message(context, sent.message_id)
         return
 
     photo = update.message.photo[-1]
@@ -709,11 +929,13 @@ async def save_description(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     """حفظ الوصف ثم إنشاء المهمة بالنقاط المحسوبة."""
     pending = context.user_data.pop("pending_photo", None)
     if not pending:
-        await update.message.reply_text(_text(update, "describe_too_short"))
+        sent = await update.message.reply_text(_text(update, "describe_too_short"))
+        track_message(context, sent.message_id)
         return MENU
     description = (update.message.text or "").strip()
     if len(description.split()) < 3:
-        await update.message.reply_text(_text(update, "describe_too_short"))
+        sent = await update.message.reply_text(_text(update, "describe_too_short"))
+        track_message(context, sent.message_id)
         context.user_data["pending_photo"] = pending
         return AWAIT_DESCRIPTION
 
@@ -742,13 +964,16 @@ async def save_description(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     money = store.points_to_cents(pending["points"]) / 100
     lang = user_lang(update)
     # القرار للمالك في لوحة التحكم — هنا نخبر المستخدم فقط بأن الصورة وصلت.
-    await update.message.reply_text(
+    set_notice(
+        context,
         _text(
             update,
             "submitted_points",
             points=points_text(lang, pending["points"]),
             money=f"{money:.2f}",
         )
+        + "\n"
+        + _text(update, "photo_received"),
     )
     # الصورة وصلت إلى اللوحة، فنحذفها من عند المستخدم كأنها لم تُرسل.
     photo_message_id = context.user_data.pop("photo_message_id", None)
@@ -759,7 +984,6 @@ async def save_description(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             )
         except Exception as error:  # pragma: no cover - يعتمد على الشبكة
             log.warning("تعذّر حذف الصورة من المحادثة: %s", error)
-    await update.message.reply_text(_text(update, "photo_received"))
     await return_to_menu(update, context)
     return MENU
 
@@ -795,10 +1019,8 @@ async def recheck(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         await update.callback_query.answer()
         return MENU
     store.reopen_task(task_id)
+    set_notice(context, _text(update, "task_reopened_note", id=task_id[:8]))
     await _show_account(update, context)
-    await update.callback_query.message.reply_text(
-        _text(update, "task_reopened_note", id=task_id[:8])
-    )
     return MENU
 
 
@@ -819,25 +1041,29 @@ async def save_withdraw(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     amount = context.user_data.pop("withdraw_amount", None)
     if amount is None:
         if not raw.lstrip("-").isdigit():
-            await update.message.reply_text(_text(update, "invalid_number"))
+            sent = await update.message.reply_text(_text(update, "invalid_number"))
+            track_message(context, sent.message_id)
             return AWAIT_WITHDRAW
         amount = int(raw)
     user = store.get_user(update.effective_user.id)
     if not user or not user["wallet_address"]:
-        await update.message.reply_text(_text(update, "no_wallet"))
+        sent = await update.message.reply_text(_text(update, "no_wallet"))
+        track_message(context, sent.message_id)
         return MENU
     if amount < MIN_WITHDRAWAL_CENTS:
-        await update.message.reply_text(
+        sent = await update.message.reply_text(
             _text(update, "min_withdraw", amount=f"{MIN_WITHDRAWAL_CENTS / 100:.2f}")
         )
+        track_message(context, sent.message_id)
         return MENU
     if amount > user["balance_cents"]:
-        await update.message.reply_text(_text(update, "no_balance"))
+        sent = await update.message.reply_text(_text(update, "no_balance"))
+        track_message(context, sent.message_id)
         return MENU
     store.create_withdrawal(
         user["telegram_id"], amount, user["wallet_type"] or "", user["wallet_address"] or ""
     )
-    await update.message.reply_text(_text(update, "withdraw_done"))
+    set_notice(context, _text(update, "withdraw_done"))
     await return_to_menu(update, context)
     return MENU
 
@@ -1033,13 +1259,16 @@ def build_application():
         CallbackQueryHandler(cancel_flow, pattern="^cancel$"),
         CallbackQueryHandler(open_menu, pattern="^menu$"),
     ]
-    wizard_handlers = common_handlers + [
+    # لوحة الأوامر السريعة تُفحص قبل أي معالج نصي حتى لا يُفسّر ضغط الزر
+    # كعنوان محفظة أو وصف صورة أو مبلغ سحب.
+    keyboard_handler = MessageHandler(KeyboardButton(), handle_keyboard)
+    wizard_handlers = [keyboard_handler] + common_handlers + [
         CallbackQueryHandler(begin, pattern="^start$"),
         CallbackQueryHandler(set_language, pattern="^lang:"),
         CallbackQueryHandler(choose_wallet, pattern="^wallet:"),
         CallbackQueryHandler(agree, pattern="^agree$"),
     ]
-    menu_handlers = common_handlers + [
+    menu_handlers = [keyboard_handler] + common_handlers + [
         CallbackQueryHandler(act_upload, pattern="^act:upload$"),
         CallbackQueryHandler(act_caption, pattern="^act:caption$"),
         CallbackQueryHandler(act_balance, pattern="^act:balance$"),
@@ -1053,7 +1282,7 @@ def build_application():
         CallbackQueryHandler(noop, pattern="^noop$"),
         CallbackQueryHandler(recheck, pattern="^recheck:"),
     ]
-    change_handlers = common_handlers + [
+    change_handlers = [keyboard_handler] + common_handlers + [
         CallbackQueryHandler(choose_wallet_change, pattern="^wallet:"),
     ]
 
@@ -1079,22 +1308,30 @@ def build_application():
             ],
             TERMS: wizard_handlers,
             MENU: menu_handlers + [MessageHandler(filters.PHOTO, on_photo_upload)],
-            AWAIT_CAPTION: common_handlers
+            AWAIT_CAPTION: [keyboard_handler]
+            + common_handlers
             + [MessageHandler(filters.TEXT & ~filters.COMMAND, save_caption)],
-            AWAIT_WITHDRAW: common_handlers
+            AWAIT_WITHDRAW: [keyboard_handler]
+            + common_handlers
             + [MessageHandler(filters.TEXT & ~filters.COMMAND, save_withdraw)],
             CHANGE_WALLET: change_handlers,
-            CHANGE_ADDRESS: common_handlers
+            CHANGE_ADDRESS: [keyboard_handler]
+            + common_handlers
             + [
                 MessageHandler(filters.TEXT & ~filters.COMMAND, save_wallet_address),
                 MessageHandler(filters.PHOTO, on_account_photo),
             ],
-            ACCESS: [MessageHandler(filters.TEXT & ~filters.COMMAND, on_access_code)],
+            ACCESS: [
+                keyboard_handler,
+                MessageHandler(filters.TEXT & ~filters.COMMAND, on_access_code),
+            ],
             GENDER: [
+                keyboard_handler,
                 CallbackQueryHandler(pick_gender, pattern="^gender:"),
                 CallbackQueryHandler(open_menu, pattern="^menu$"),
             ],
-            AWAIT_DESCRIPTION: common_handlers
+            AWAIT_DESCRIPTION: [keyboard_handler]
+            + common_handlers
             + [MessageHandler(filters.TEXT & ~filters.COMMAND, save_description)],
         },
         fallbacks=[],
