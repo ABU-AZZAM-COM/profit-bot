@@ -40,6 +40,17 @@ python run_all.py
 ثم افتح `http://127.0.0.1:8000`.
 جلسة الحساب الشخصي تُحفظ في `profit_user.session` بعد تسجيل الدخول مرة واحدة عبر `create_bot.py`، ولا تحتاج رمز تحقق عند كل تشغيل.
 
+### تشغيل مستمر (خلفية النظام)
+
+`python run_all.py` يبقى مرتبطاً بالنافذة التي شغّلته. لتشغيل خدمة تبقى بعد إغلاق النافذة أو الجلسة:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\run_detached.ps1
+```
+
+السكربت يشغّل `run_all.py` كعملية مستقلة، ويكتب السجلات في `logs/run-<الوقت>.out.log` و`logs/run-<الوقت>.err.log`،
+وطريقة الإيقاف معلّمة في أول السكربت.
+
 ## الاختبارات
 
 ```powershell
@@ -93,6 +104,7 @@ python -m pytest
 - `create_bot.py` — إنشاء بوت عبر @BotFather وكتابة التوكن في `.env` مرة واحدة.
 - `dashboard.py` — واجهة FastAPI.
 - `run_all.py` — تشغيل الكل معاً.
+- `run_detached.ps1` — تشغيل مستمر مستقل عن النافذة مع سجلات في `logs/`.
 - `config.py` — قراءة `.env` وقيود المكافآت ومسارات القاعدة والوسائط.
 - `tests/` — اختبارات `pytest` تعمل على قاعدة مؤقتة.
 - `PROJECT_MAP.md` — خريطة المشروع وأحكام التنفيذ.

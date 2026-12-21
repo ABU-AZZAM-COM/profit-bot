@@ -16,3 +16,4 @@ auth_request.json
 auth_answer.json
 media/
 hub.db*
+logs/
