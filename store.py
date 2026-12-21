@@ -79,11 +79,19 @@ def init() -> None:
                 referral_count INTEGER NOT NULL DEFAULT 0,
                 referral_rewards INTEGER NOT NULL DEFAULT 0,
                 consent_at TEXT,
+                image_consent_at TEXT,
                 created_at TEXT NOT NULL,
                 banned INTEGER NOT NULL DEFAULT 0
             )
             """
         )
+        # ترقية لقواعد البيانات القديمة: إضافة الموافقة على استخدام الصور.
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(users)").fetchall()
+        }
+        if "image_consent_at" not in columns:
+            connection.execute("ALTER TABLE users ADD COLUMN image_consent_at TEXT")
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS tasks (
@@ -269,6 +277,15 @@ def set_wallet(telegram_id: int, wallet_type: str, address: str) -> None:
         connection.execute(
             "UPDATE users SET wallet_type = ?, wallet_address = ? WHERE telegram_id = ?",
             (wallet_type, address[:300], telegram_id),
+        )
+
+
+def set_image_consent(telegram_id: int) -> None:
+    """تسجيل موافقة المستخدم على استخدام صوره في تحسين نماذج الذكاء الاصطناعي."""
+    with connect() as connection:
+        connection.execute(
+            "UPDATE users SET image_consent_at = ? WHERE telegram_id = ?",
+            (_now(), telegram_id),
         )
 
 

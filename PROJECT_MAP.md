@@ -34,6 +34,14 @@
 - لا يجوز وجود زر بلا معالج؛ `tests/test_ui.py` يفحص ذلك آلياً.
 - كل callback يُجاب عليه حتى لا يبقى مؤشر التحميل معلّقاً على الزر.
 
+## خريطة التنقّل
+- التسجيل خطي: `start → language → wallet → address → terms → menu`، وكل خطوة بعد الأولى فيها «رجوع».
+- القائمة هي المحور: كل شاشة فرعية (`upload` `caption` `balance` `account` `withdraw` `help` `wallet_change`) تنتهي بزر «↩️ القائمة» الموحّد.
+- «إلغاء» يظهر في مسار التسجيل فقط؛ بعد التسجيل يعود المستخدم إلى القائمة (وإلا أُعيد تسجيله ومسحت محفظته).
+- `share` لا يغيّر الشاشة (يفتح نافذة المشاركة)؛ `recheck` يعيد إلى «حسابي» وينبّه المستخدم.
+- تغيير المحفظة: `account → wallet_change → address → account` مع إشعار تأكيد.
+- `tests/test_navigation.py` يحرس هذه الخريطة آلياً.
+
 ## التشغيل
 ```powershell
 python -m pip install -r requirements.txt

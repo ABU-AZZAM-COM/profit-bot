@@ -113,14 +113,39 @@ def test_arabic_buttons_are_arabic():
             )
 
 
+def test_welcome_pitch_covers_the_promise():
+    """الترحيب يوضّح: الانضمام لعالم help AI، المال، والحذف خلال يومين."""
+    text, keyboard = ui.start_screen("ar")
+    assert "ملايين" in text
+    assert "الذكاء الاصطناعي" in text
+    assert "💰" in text
+    assert "يومين" in text
+    assert "موافق" in text
+    buttons = _buttons(keyboard)
+    assert len(buttons) == 1
+    assert buttons[0].text.startswith("✅"), "الزر يجب أن يبدأ بعلامة الصح (أخضر)"
+    assert "موافق وابدأ" in buttons[0].text
+
+
+def test_terms_mention_the_two_day_deletion():
+    assert "يومين" in T["ar"]["terms_body"]
+    assert "two days" in T["en"]["terms_body"]
+
+
 def test_menu_is_a_two_column_grid_with_withdraw_row():
     _, keyboard = ui.menu_screen("ar")
     rows = keyboard.inline_keyboard
-    assert len(rows) == 3
+    assert len(rows) == 4
     assert len(rows[0]) == 2 and len(rows[1]) == 2
     assert len(rows[2]) == 1
     data = [button.callback_data for button in _buttons(keyboard)]
-    assert data == ["act:upload", "act:caption", "act:account", "act:balance", "act:withdraw"]
+    assert data[:5] == [
+        "act:upload",
+        "act:caption",
+        "act:account",
+        "act:balance",
+        "act:withdraw",
+    ]
 
 
 def test_wallet_buttons_cover_all_wallets():

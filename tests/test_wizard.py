@@ -122,7 +122,7 @@ def test_wizard_uses_one_message_for_every_step():
 
     assert run(bot_adapter.start(update, context)) == bot_adapter.START
     wizard_message = update.message
-    assert "ابدأ" in wizard_message.replies[0]
+    assert "موافق وابدأ" in wizard_message.replies[0]
     wizard_id = context.user_data["wizard_message_id"]
     assert isinstance(wizard_id, int)
 
@@ -161,6 +161,75 @@ def test_wizard_uses_one_message_for_every_step():
     assert user["consent_at"] is not None
     assert user["wallet_type"] == "paypal"
     assert user["wallet_address"] == "wallet@example.com"
+
+
+def test_consent_button_records_image_consent():
+    """زر «موافق وابدأ» يسجّل موافقة استخدام الصور في الذكاء الاصطناعي."""
+    context = FakeContext()
+    update = FakeUpdate(message=FakeMessage())
+    run(bot_adapter.start(update, context))
+    update, _ = _callback("start")
+    run(bot_adapter.begin(update, context))
+    user = store.get_user(4242)
+    assert user is not None
+    assert user["image_consent_at"] is not None
+    assert user["consent_at"] is None, "الموافقة على الصور لا تكفي لإكمال التسجيل"
+
+
+def test_previous_buttons_disappear_after_each_press():
+    """بعد ضغط أي زر تختفي أزرار الشاشة السابقة (تُحرَّر الرسالة نفسها)."""
+    context = FakeContext()
+    update = FakeUpdate(message=FakeMessage())
+    run(bot_adapter.start(update, context))
+    context.user_data["wizard_message_id"] = 999
+
+    handlers = {
+        "start": bot_adapter.begin,
+        "lang:ar": bot_adapter.set_language,
+        "wallet:paypal": bot_adapter.choose_wallet,
+        "back:language": bot_adapter.go_back,
+    }
+    for pressed in ("start", "lang:ar", "wallet:paypal", "back:language"):
+        update, _ = _callback(pressed)
+        run(handlers[pressed](update, context))
+        keyboard = context.bot.keyboards[-1]
+        current = [button.callback_data for row in keyboard.inline_keyboard for button in row]
+        assert pressed not in current, f"زر {pressed} ما زال ظاهراً بعد الضغط"
+
+
+def test_invalid_wallet_address_is_rejected_and_asks_again():
+    """عنوان غير صالح لا يُحفظ ولا يتقدّم المستخدم في التسجيل."""
+    store.register_user(4242, "tester")
+    context = FakeContext()
+    context.user_data["wizard_message_id"] = 999
+    context.user_data["wallet_type"] = "paypal"
+
+    update = FakeUpdate(message=FakeMessage("not-an-email"))
+    assert run(bot_adapter.save_wallet_address(update, context)) == bot_adapter.WALLET_ADDRESS
+    assert "❌" in update.message.replies[0]
+    assert store.get_user(4242)["wallet_address"] is None
+
+    # إعادة المحاولة بن عنوان صالح تنجح.
+    update = FakeUpdate(message=FakeMessage("name@example.com"))
+    assert run(bot_adapter.save_wallet_address(update, context)) == bot_adapter.TERMS
+    assert store.get_user(4242)["wallet_address"] == "name@example.com"
+
+
+def test_shamcash_account_is_validated():
+    store.register_user(4242, "tester")
+    context = FakeContext()
+    context.user_data["wallet_type"] = "shamcash"
+
+    update = FakeUpdate(message=FakeMessage("123"))
+    assert run(bot_adapter.save_wallet_address(update, context)) == bot_adapter.WALLET_ADDRESS
+    assert "❌" in update.message.replies[0]
+
+    code = "67A498F1 C6AF-4BC8 8C483A91 132F22DB"
+    update = FakeUpdate(message=FakeMessage(code))
+    assert run(bot_adapter.save_wallet_address(update, context)) == bot_adapter.TERMS
+    user = store.get_user(4242)
+    assert user["wallet_type"] == "shamcash"
+    assert user["wallet_address"] == "67a498f1c6af4bc88c483a91132f22db"
 
 
 def test_back_button_returns_to_each_previous_step():

@@ -33,6 +33,7 @@ from config import (
 from i18n import T, lang_of, tr
 import store
 import ui
+import wallets
 
 logging.basicConfig(
     format="%(asctime)s | %(levelname)s | %(message)s", level=logging.INFO
@@ -43,7 +44,18 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("bot")
 
 # حالات المحادثة
-START, LANGUAGE, WALLET, WALLET_ADDRESS, TERMS, MENU, AWAIT_CAPTION, AWAIT_WITHDRAW = range(8)
+(
+    START,
+    LANGUAGE,
+    WALLET,
+    WALLET_ADDRESS,
+    TERMS,
+    MENU,
+    AWAIT_CAPTION,
+    AWAIT_WITHDRAW,
+    CHANGE_WALLET,
+    CHANGE_ADDRESS,
+) = range(10)
 
 # مهلات أوسع: الشبكة قد تتذبذب، والتحديث الذي يضيع لا يُستعاد.
 CONNECT_TIMEOUT = 30
@@ -245,7 +257,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 
 
 async def begin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """زر «ابدأ» → شاشة اللغة."""
+    """زر «موافق وابدأ»: يُسجّل الموافقة على استخدام الصور ثم يفتح شاشة اللغة."""
+    store.register_user(update.effective_user.id, update.effective_user.username)
+    store.set_image_consent(update.effective_user.id)
     await render_wizard(update, context, ui.language_screen(user_lang(update)))
     return LANGUAGE
 
@@ -265,17 +279,29 @@ async def choose_wallet(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     if wallet not in {key for key, _, _ in ui.WALLETS}:
         return WALLET
     context.user_data["wallet_type"] = wallet
-    await render_wizard(update, context, ui.address_screen(user_lang(update)))
+    await render_wizard(
+        update, context, ui.address_screen(user_lang(update), wallet_type=wallet)
+    )
     return WALLET_ADDRESS
 
 
 async def save_wallet_address(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """كتابة العنوان → شاشة الشروط (على رسالة المعالج نفسها)."""
+    """كتابة العنوان: يُتحقق من صحته قبل الحفظ، ويُعاد الطلب إن كان خاطئاً."""
     address = (update.message.text or "").strip()
-    if not address:
-        await update.message.reply_text(_text(update, "address_hint"))
-        return WALLET_ADDRESS
-    store.set_wallet(update.effective_user.id, context.user_data.get("wallet_type", ""), address)
+    wallet_type = context.user_data.get("wallet_type", "")
+    address = wallets.normalize(wallet_type, address)
+    state = CHANGE_ADDRESS if context.user_data.get("change_wallet") else WALLET_ADDRESS
+    reason = wallets.validate(wallet_type, address)
+    if reason:
+        await update.message.reply_text(
+            _text(update, "address_invalid", reason=_text(update, f"address_reason_{reason}"))
+        )
+        return state
+    store.set_wallet(update.effective_user.id, wallet_type, address)
+    if context.user_data.pop("change_wallet", False):
+        await update.message.reply_text(_text(update, "wallet_changed"))
+        await render(update, context, _account_screen(update))
+        return MENU
     await render_wizard(update, context, ui.terms_screen(user_lang(update)))
     return TERMS
 
@@ -296,6 +322,8 @@ async def go_back(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         "address": (WALLET_ADDRESS, lambda: ui.address_screen(user_lang(update))),
         "terms": (TERMS, lambda: ui.terms_screen(user_lang(update))),
         "menu": (MENU, lambda: _menu_screen(update)),
+        "account": (MENU, lambda: _account_screen(update)),
+        "help": (MENU, lambda: ui.help_screen(user_lang(update))),
     }
     if target not in screens:
         await update.callback_query.answer()
@@ -309,9 +337,19 @@ async def go_back(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 
 
 async def cancel_flow(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """إلغاء أي خطوة جارية."""
+    """إلغاء: المسجَّل يعود للقائمة، وغير المسجَّل يرى شاشة الإلغاء."""
+    user = store.get_user(update.effective_user.id)
+    if user and user["consent_at"]:
+        await return_to_menu(update, context)
+        return MENU
     await render_wizard(update, context, ui.cancelled_screen(user_lang(update)))
     return START
+
+
+async def return_to_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """يعيد المستخدم إلى القائمة الرئيسية (كل شاشة فرعية تنتهي هنا)."""
+    scope = "wizard" if context.user_data.get("wizard_message_id") else "menu"
+    await render(update, context, _menu_screen(update), scope=scope)
 
 
 # ---- القائمة والYgentry subsidiary ----------------------------------------
@@ -340,7 +378,7 @@ async def act_upload(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 async def act_caption(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     images = store.list_stock(active_only=True)
     if not images:
-        await render(update, context, ui.caption_screen(user_lang(update)))
+        await return_to_menu(update, context)
         await update.callback_query.message.reply_text(_text(update, "no_stock"))
         return MENU
     image = images[0]
@@ -349,11 +387,35 @@ async def act_caption(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
         await update.callback_query.message.reply_photo(
             photo=photo,
             caption=tr(user_lang(update), "caption_body"),
-            reply_markup=InlineKeyboardMarkup(
-                [[InlineKeyboardButton(f"✖️ {tr(user_lang(update), 'btn_cancel')}", callback_data="cancel")]]
-            ),
+            reply_markup=InlineKeyboardMarkup([[ui.menu_button(user_lang(update))]]),
         )
     return AWAIT_CAPTION
+
+
+async def act_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    await render(update, context, ui.help_screen(user_lang(update)))
+    return MENU
+
+
+async def act_change_wallet(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """من «حسابي»: تغيير المحفظة."""
+    context.user_data["change_wallet"] = True
+    await render(update, context, ui.wallet_change_screen(user_lang(update)))
+    return CHANGE_WALLET
+
+
+async def choose_wallet_change(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """اختيار المحفظة الجديدة → شاشة العنوان."""
+    wallet = update.callback_query.data.split(":", 1)[1]
+    if wallet not in {key for key, _, _ in ui.WALLETS}:
+        return CHANGE_WALLET
+    context.user_data["wallet_type"] = wallet
+    await render(
+        update,
+        context,
+        ui.address_screen(user_lang(update), back_to="account", wallet_type=wallet),
+    )
+    return CHANGE_ADDRESS
 
 
 async def act_balance(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -393,6 +455,7 @@ async def save_caption(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
         description=description,
     )
     await update.message.reply_text(_text(update, "submitted"))
+    await return_to_menu(update, context)
     return MENU
 
 
@@ -425,6 +488,7 @@ async def on_photo_upload(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         message_ref=update.message.message_id,
     )
     await update.message.reply_text(_text(update, "submitted"))
+    await return_to_menu(update, context)
 
 
 async def recheck(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -436,6 +500,9 @@ async def recheck(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         return MENU
     store.reopen_task(task_id)
     await render(update, context, _account_screen(update))
+    await update.callback_query.message.reply_text(
+        _text(update, "task_reopened_note", id=task_id[:8])
+    )
     return MENU
 
 
@@ -475,6 +542,7 @@ async def save_withdraw(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
         user["telegram_id"], amount, user["wallet_type"] or "", user["wallet_address"] or ""
     )
     await update.message.reply_text(_text(update, "withdraw_done"))
+    await return_to_menu(update, context)
     return MENU
 
 
@@ -675,8 +743,13 @@ def build_application():
         CallbackQueryHandler(act_balance, pattern="^act:balance$"),
         CallbackQueryHandler(act_account, pattern="^act:account$"),
         CallbackQueryHandler(act_withdraw, pattern="^act:withdraw$"),
+        CallbackQueryHandler(act_help, pattern="^act:help$"),
+        CallbackQueryHandler(act_change_wallet, pattern="^act:change_wallet$"),
         CallbackQueryHandler(share_link, pattern="^share$"),
         CallbackQueryHandler(recheck, pattern="^recheck:"),
+    ]
+    change_handlers = common_handlers + [
+        CallbackQueryHandler(choose_wallet_change, pattern="^wallet:"),
     ]
 
     conversation = ConversationHandler(
@@ -702,6 +775,9 @@ def build_application():
             + [MessageHandler(filters.TEXT & ~filters.COMMAND, save_caption)],
             AWAIT_WITHDRAW: common_handlers
             + [MessageHandler(filters.TEXT & ~filters.COMMAND, save_withdraw)],
+            CHANGE_WALLET: change_handlers,
+            CHANGE_ADDRESS: common_handlers
+            + [MessageHandler(filters.TEXT & ~filters.COMMAND, save_wallet_address)],
         },
         fallbacks=[],
         allow_reentry=True,

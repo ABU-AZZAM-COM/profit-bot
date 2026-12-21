@@ -11,12 +11,20 @@ EN = "en"
 T: dict[str, dict[str, str]] = {
     AR: {
         # -- شاشات التسجيل -------------------------------------------------
-        "start_title": "أهلاً بك 👋",
+        "start_title": "أهلاً بك يا بطل 👋",
         "start_body": (
-            "هذا بوت يجمع صوراً مقابل مكافآت.\n"
-            "سجّل في 4 خطوات سريعة ثم ابدأ كسب رصيدك."
+            "انضم إلى ملايين الأشخاص حول العالم الذين يساهمون في تطوير "
+            "نماذج الذكاء الاصطناعي.\n\n"
+            "كل صورة ترسلها تُدرّب الذكاء الاصطناعي على التعرّف على الصور بدقّة أعلى، "
+            "وتساعده على تطوير خبرته.\n\n"
+            "💰 تكسب مالاً مقابل كل صورة ترسلها وتُعتمد.\n"
+            "🗑️ خلال يومين تُحذف صورك تلقائياً من أنظمة الذكاء الاصطناعي."
         ),
-        "start_cta": "ابدأ",
+        "start_consent": (
+            "بالضغط على «موافق وابدأ» توافق على استخدام صورك في تحسين نماذج "
+            "الذكاء الاصطناعي، وتبدأ بجمع رصيدك."
+        ),
+        "start_cta": "موافق وابدأ",
         "lang_title": "اختر لغتك",
         "lang_ar": "العربية",
         "lang_en": "English",
@@ -35,11 +43,20 @@ T: dict[str, dict[str, str]] = {
             "البريد الإلكتروني أو رقم الحساب، حسب نوع المحفظة."
         ),
         "address_hint": "اكتب العنوان هنا…",
+        "address_prompt_paypal": "أرسل بريد PayPal الذي تريد استلام الأرباح عليه (name@example.com).",
+        "address_prompt_shamcash": "أرسل كود حساب شام كاش (32 حرفاً) الذي تريد استلام الأرباح عليه — انسخه كاملاً من التطبيق أو من أسفل رمز QR.",
+        "address_prompt_google": "أرسل بريد حساب Google الذي تريد استلام الأرباح عليه.",
+        "address_invalid": "❌ {reason}\nأرسل الحساب مرة أخرى بالطريقة الصحيحة.",
+        "address_reason_empty": "لم تصلني أي بيانات.",
+        "address_reason_paypal_email": "أرسل بريداً إلكترونياً صحيحاً مثل name@example.com.",
+        "address_reason_google_email": "أرسل بريد حساب Google الصحيح مثل name@gmail.com.",
+        "address_reason_shamcash_format": "كود حساب شام كاش غير صحيح: يجب أن يكون 32 حرفاً (أرقام وحروف a-f). انسخه كاملاً من التطبيق.",
         "terms_title": "شروط الاشتراك",
         "terms_body": (
             "• لا تُقبل الصور المعمولة بالذكاء الاصطناعي.\n"
             "• لا تُقبل الصور ذات الجودة المنخفضة.\n"
             "• لا تُقبل الصور الفارغة.\n"
+            "• تُستخدم صورك لتحسين نماذج الذكاء الاصطناعي، وتُحذف تلقائياً خلال يومين.\n"
             "• تُراجع الصور من لوحة التحكم، وقد تُرفض؛ يمكنك طلب «إعادة المراجعة».\n"
             "• نرسل لك صورة لتكتب لها وصفاً فقط.\n"
             "• السحب متاح عند 5$ تقريباً.\n\n"
@@ -62,6 +79,20 @@ T: dict[str, dict[str, str]] = {
         "btn_share": "مشاركة رابط الدعوة",
         "btn_change_wallet": "تغيير المحفظة",
         "btn_recheck": "إعادة المراجعة",
+        "btn_help": "مساعدة",
+        "help_title": "كيف تستخدم البوت",
+        "help_body": (
+            "1) من «إرسال صورة» أرسل صورة وسيراجعها المالك.\n"
+            "2) من «وصف صورة» سنرسل لك صورة من مخزوننا لتكتب لها وصفاً.\n"
+            "3) «رصيدي» يعرض رصيدك ومهامك وإحالاتك.\n"
+            "4) «سحب» لطلب سحب الرصيد (500 سنت = 5$).\n"
+            "5) «حسابي» لمتابعة مهامك وسجل سحبك وتغيير محفظتك.\n\n"
+            "الأوامر: /menu /balance /account /withdraw /cancel"
+        ),
+        "wallet_change_title": "تغيير المحفظة",
+        "wallet_change_body": "اختر محفظتك الجديدة، ثم أرسل عنوانها في الرسالة التالية.",
+        "wallet_changed": "تم تحديث محفظتك بنجاح.",
+        "task_reopened_note": "أُعيد فتح المهمة {id} وهي الآن قيد المراجعة.",
         # -- شاشات فرعية ------------------------------------------------------
         "upload_title": "إرسال صورة",
         "upload_body": "أرسل الصورة الآن إلى بوت تليجرام، وسيراجعها المالك من لوحة التحكم.",
@@ -120,12 +151,19 @@ T: dict[str, dict[str, str]] = {
     },
     EN: {
         # -- Registration screens --------------------------------------------
-        "start_title": "Welcome 👋",
+        "start_title": "Welcome aboard, hero 👋",
         "start_body": (
-            "This bot collects photos in exchange for rewards.\n"
-            "Register in 4 quick steps, then start earning."
+            "Join millions of people worldwide helping to build better AI models.\n\n"
+            "Every image you send trains AI to recognise images with greater accuracy "
+            "and helps it get smarter.\n\n"
+            "💰 You earn money for every image you send that gets approved.\n"
+            "🗑️ Within two days your images are automatically deleted from the AI systems."
         ),
-        "start_cta": "Start",
+        "start_consent": (
+            "Press 'Agree & start' to consent to using your images to improve AI models "
+            "and start earning now."
+        ),
+        "start_cta": "Agree & start",
         "lang_title": "Choose your language",
         "lang_ar": "العربية",
         "lang_en": "English",
@@ -144,11 +182,20 @@ T: dict[str, dict[str, str]] = {
             "An email address or an account number, depending on the wallet."
         ),
         "address_hint": "Type the address here…",
+        "address_prompt_paypal": "Send the PayPal email you want to receive your earnings on (name@example.com).",
+        "address_prompt_shamcash": "Send your Sham Cash account code (32 characters) that you want to receive the earnings on — copy it in full from the app or below the QR code.",
+        "address_prompt_google": "Send the Google account email you want to receive your earnings on.",
+        "address_invalid": "❌ {reason}\nPlease send the account again in the correct format.",
+        "address_reason_empty": "I did not receive any details.",
+        "address_reason_paypal_email": "Send a valid email address such as name@example.com.",
+        "address_reason_google_email": "Send a valid Google account email such as name@gmail.com.",
+        "address_reason_shamcash_format": "That Sham Cash code is not valid: it must be 32 characters (digits and a-f letters). Copy it in full from the app.",
         "terms_title": "Subscription terms",
         "terms_body": (
             "• AI-generated images are not accepted.\n"
             "• Low-quality images are not accepted.\n"
             "• Empty images are not accepted.\n"
+            "• Your images are used to improve AI models and are deleted automatically within two days.\n"
             "• Images are reviewed from the dashboard and may be rejected; "
             "you can request a 'Recheck'.\n"
             "• We send you an image and you only write a description.\n"
@@ -172,6 +219,20 @@ T: dict[str, dict[str, str]] = {
         "btn_share": "Share referral link",
         "btn_change_wallet": "Change wallet",
         "btn_recheck": "Recheck",
+        "btn_help": "Help",
+        "help_title": "How to use the bot",
+        "help_body": (
+            "1) 'Upload photo' sends a photo for the owner to review.\n"
+            "2) 'Describe photo' sends you a stock photo to write a description for.\n"
+            "3) 'Balance' shows your balance, tasks and referrals.\n"
+            "4) 'Withdraw' requests a payout (500 cents = $5).\n"
+            "5) 'My account' tracks your tasks, withdrawal history and wallet.\n\n"
+            "Commands: /menu /balance /account /withdraw /cancel"
+        ),
+        "wallet_change_title": "Change wallet",
+        "wallet_change_body": "Pick your new wallet, then send its address in the next message.",
+        "wallet_changed": "Your wallet was updated.",
+        "task_reopened_note": "Task {id} was reopened and is pending review again.",
         # -- Sub screens -------------------------------------------------------
         "upload_title": "Upload a photo",
         "upload_body": "Send the photo to the Telegram bot now; the owner reviews it from the dashboard.",

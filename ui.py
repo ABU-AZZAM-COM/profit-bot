@@ -1,7 +1,9 @@
 """شاشات البوت وأزراره — بناة موحّدون لكل الواجهة.
 
-كل شاشة دالة تُرجع (النص، لوحة الأزرار)، واللغة تُمرَّر صريحةً ليسهل اختبارها
-دون الحاجة لرسائل تليجرام حقيقية. الأزرار تُبنى من `i18n` فتتبدّل بلغتها.
+قواعد التصميم المطبّقة هنا:
+- كل شاشة عنوان واحد + جسم + صف أزرار، وتسميات موحّدة («القائمة» للأئ%。
+- كل شاشة بعد التسجيل فيها طريق رجوع إلى القائمة؛ وشاشات التسجيل فيها «رجوع» للخطوة السابقة.
+- الأزرار تُبنى من `i18n` فتتبدّل بلغتها بالكامل.
 """
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
@@ -25,17 +27,29 @@ STEP_TITLE_KEY = {
     "terms": "step_terms",
 }
 
+STATUS_ICON = {"pending": "⏳", "accepted": "✅", "rejected": "❌"}
+WITHDRAWAL_ICON = {"requested": "🕒", "paid": "💸", "rejected": "↩️"}
+STATUS_KEY = {"pending": "status_pending", "accepted": "status_accepted", "rejected": "status_rejected"}
+WITHDRAWAL_KEY = {"requested": "wd_requested", "paid": "wd_paid", "rejected": "wd_rejected"}
+
 
 def step_label(lang: str, step: str) -> str:
     """تسمية الخطوة الحالية مثل «الخطوة 2/4 — المحفظة»."""
     index = WIZARD_STEPS.index(step) + 1
-    return tr(
-        lang,
-        "step",
-        n=index,
-        total=len(WIZARD_STEPS),
-        name=tr(lang, STEP_TITLE_KEY[step]),
-    )
+    return tr(lang, "step", n=index, total=len(WIZARD_STEPS), name=tr(lang, STEP_TITLE_KEY[step]))
+
+
+def progress_bar(done: int, total: int, width: int = 5) -> str:
+    """شريط تقدّم نصي: ▰▰▱▱▱."""
+    if total <= 0:
+        return ""
+    filled = min(width, round(width * done / total))
+    return "▰" * filled + "▱" * (width - filled)
+
+
+def menu_button(lang: str) -> InlineKeyboardButton:
+    """زر العودة إلى القائمة — التسمية موحّدة في كل الشاشات."""
+    return InlineKeyboardButton(f"↩️ {tr(lang, 'btn_menu')}", callback_data="menu")
 
 
 def _nav_row(lang: str, back_to: str | None = None, cancel: bool = False) -> list[InlineKeyboardButton]:
@@ -52,19 +66,30 @@ def _rows(buttons: list[InlineKeyboardButton], width: int = 2) -> list[list[Inli
     return [buttons[index : index + width] for index in range(0, len(buttons), width)]
 
 
-# ---------------------------------------------------------------- الشاشات
+def _wallet_buttons(lang: str) -> list[InlineKeyboardButton]:
+    return [
+        InlineKeyboardButton(f"{icon} {tr(lang, label_key)}", callback_data=f"wallet:{key}")
+        for key, icon, label_key in WALLETS
+    ]
+
+
+# ---------------------------------------------------------------- شاشات التسجيل
 
 
 def start_screen(lang: str) -> tuple[str, InlineKeyboardMarkup]:
-    text = f"⭐ {tr(lang, 'start_title')}\n\n{tr(lang, 'start_body')}"
+    text = (
+        f"⭐ {tr(lang, 'start_title')}\n\n"
+        f"{tr(lang, 'start_body')}\n\n"
+        f"{tr(lang, 'start_consent')}"
+    )
     keyboard = InlineKeyboardMarkup(
-        [[InlineKeyboardButton(f"▶️ {tr(lang, 'start_cta')}", callback_data="start")]]
+        [[InlineKeyboardButton(f"✅ {tr(lang, 'start_cta')}", callback_data="start")]]
     )
     return text, keyboard
 
 
 def language_screen(lang: str) -> tuple[str, InlineKeyboardMarkup]:
-    text = f"{tr(lang, 'lang_title')}\n\n{step_label(lang, 'language')}"
+    text = f"🌐 {tr(lang, 'lang_title')}\n\n{step_label(lang, 'language')}"
     keyboard = InlineKeyboardMarkup(
         [
             [
@@ -77,22 +102,23 @@ def language_screen(lang: str) -> tuple[str, InlineKeyboardMarkup]:
 
 
 def wallet_screen(lang: str) -> tuple[str, InlineKeyboardMarkup]:
-    text = f"{tr(lang, 'wallet_title')}\n\n{step_label(lang, 'wallet')}"
-    buttons = [
-        InlineKeyboardButton(f"{icon} {tr(lang, label_key)}", callback_data=f"wallet:{key}")
-        for key, icon, label_key in WALLETS
-    ]
-    keyboard = InlineKeyboardMarkup(_rows(buttons, width=2) + [_nav_row(lang, back_to="language")])
+    text = f"💳 {tr(lang, 'wallet_title')}\n\n{step_label(lang, 'wallet')}"
+    keyboard = InlineKeyboardMarkup(_rows(_wallet_buttons(lang), width=2) + [_nav_row(lang, back_to="language")])
     return text, keyboard
 
 
-def address_screen(lang: str) -> tuple[str, InlineKeyboardMarkup]:
+def address_screen(lang: str, back_to: str = "wallet", wallet_type: str = "") -> tuple[str, InlineKeyboardMarkup]:
+    prompt_key = {
+        "paypal": "address_prompt_paypal",
+        "shamcash": "address_prompt_shamcash",
+        "google": "address_prompt_google",
+    }.get(wallet_type, "address_body")
     text = (
-        f"💳 {tr(lang, 'address_title')}\n\n"
+        f"✍️ {tr(lang, 'address_title')}\n\n"
         f"{step_label(lang, 'address')}\n\n"
-        f"{tr(lang, 'address_body')}"
+        f"{tr(lang, prompt_key)}"
     )
-    keyboard = InlineKeyboardMarkup([_nav_row(lang, back_to="wallet", cancel=True)])
+    keyboard = InlineKeyboardMarkup([_nav_row(lang, back_to=back_to, cancel=True)])
     return text, keyboard
 
 
@@ -105,6 +131,17 @@ def terms_screen(lang: str) -> tuple[str, InlineKeyboardMarkup]:
         ]
     )
     return text, keyboard
+
+
+def cancelled_screen(lang: str) -> tuple[str, InlineKeyboardMarkup]:
+    text = f"🚫 {tr(lang, 'cancelled')}"
+    keyboard = InlineKeyboardMarkup(
+        [[InlineKeyboardButton(f"▶️ {tr(lang, 'restart')}", callback_data="start")]]
+    )
+    return text, keyboard
+
+
+# ---------------------------------------------------------------- القائمة والشاشات الفرعية
 
 
 def menu_screen(lang: str) -> tuple[str, InlineKeyboardMarkup]:
@@ -120,6 +157,10 @@ def menu_screen(lang: str) -> tuple[str, InlineKeyboardMarkup]:
                 InlineKeyboardButton(f"💰 {tr(lang, 'btn_balance')}", callback_data="act:balance"),
             ],
             [InlineKeyboardButton(f"🏦 {tr(lang, 'btn_withdraw')}", callback_data="act:withdraw")],
+            [
+                InlineKeyboardButton(f"❓ {tr(lang, 'btn_help')}", callback_data="act:help"),
+                InlineKeyboardButton(f"🔗 {tr(lang, 'btn_share')}", callback_data="share"),
+            ],
         ]
     )
     return text, keyboard
@@ -127,14 +168,12 @@ def menu_screen(lang: str) -> tuple[str, InlineKeyboardMarkup]:
 
 def upload_screen(lang: str) -> tuple[str, InlineKeyboardMarkup]:
     text = f"⬆️ {tr(lang, 'upload_title')}\n\n{tr(lang, 'upload_body')}"
-    keyboard = InlineKeyboardMarkup([_nav_row(lang, back_to="menu", cancel=True)])
-    return text, keyboard
+    return text, InlineKeyboardMarkup([[menu_button(lang)]])
 
 
 def caption_screen(lang: str) -> tuple[str, InlineKeyboardMarkup]:
     text = f"📝 {tr(lang, 'caption_title')}\n\n{tr(lang, 'caption_body')}"
-    keyboard = InlineKeyboardMarkup([_nav_row(lang, back_to="menu", cancel=True)])
-    return text, keyboard
+    return text, InlineKeyboardMarkup([[menu_button(lang)]])
 
 
 def withdraw_screen(lang: str, balance_cents: int, minimum_cents: int) -> tuple[str, InlineKeyboardMarkup]:
@@ -147,7 +186,17 @@ def withdraw_screen(lang: str, balance_cents: int, minimum_cents: int) -> tuple[
             minimum=f"{minimum_cents / 100:.2f}",
         )
     )
-    keyboard = InlineKeyboardMarkup([_nav_row(lang, back_to="menu", cancel=True)])
+    return text, InlineKeyboardMarkup([[menu_button(lang)]])
+
+
+def help_screen(lang: str) -> tuple[str, InlineKeyboardMarkup]:
+    text = f"❓ {tr(lang, 'help_title')}\n\n{tr(lang, 'help_body')}"
+    return text, InlineKeyboardMarkup([[menu_button(lang)]])
+
+
+def wallet_change_screen(lang: str) -> tuple[str, InlineKeyboardMarkup]:
+    text = f"💳 {tr(lang, 'wallet_change_title')}\n\n{tr(lang, 'wallet_change_body')}"
+    keyboard = InlineKeyboardMarkup(_rows(_wallet_buttons(lang), width=2) + [[menu_button(lang)]])
     return text, keyboard
 
 
@@ -163,9 +212,9 @@ def balance_screen(
     wallet: str,
     link: str,
 ) -> tuple[str, InlineKeyboardMarkup]:
-    text = (
-        f"💰 {tr(lang, 'balance_title')}\n\n"
-        + tr(
+    bar = progress_bar(referrals, referrals_needed)
+    body = (
+        tr(
             lang,
             "balance_body",
             balance=f"{balance_cents / 100:.2f}",
@@ -177,14 +226,16 @@ def balance_screen(
             wallet=wallet,
             link=link,
         )
+        + f"\n{bar}"
     )
+    text = f"💰 {tr(lang, 'balance_title')}\n\n{body}"
     keyboard = InlineKeyboardMarkup(
         [
             [
                 InlineKeyboardButton(f"👤 {tr(lang, 'btn_account')}", callback_data="act:account"),
                 InlineKeyboardButton(f"🔗 {tr(lang, 'btn_share')}", callback_data="share"),
             ],
-            _nav_row(lang, back_to="menu"),
+            [menu_button(lang)],
         ]
     )
     return text, keyboard
@@ -201,43 +252,32 @@ def account_screen(
     withdrawals: list[dict],
     wallet: str,
 ) -> tuple[str, InlineKeyboardMarkup]:
-    status_key = {
-        "pending": "status_pending",
-        "accepted": "status_accepted",
-        "rejected": "status_rejected",
-    }
-    withdrawal_key = {
-        "requested": "wd_requested",
-        "paid": "wd_paid",
-        "rejected": "wd_rejected",
-    }
-
     lines = []
     for task in tasks:
-        line = f"• {task['id'][:8]} — {tr(lang, status_key.get(task['status'], 'status_pending'))} — {task['kind']}"
+        icon = STATUS_ICON.get(task["status"], "•")
+        label = tr(lang, STATUS_KEY.get(task["status"], "status_pending"))
+        line = f"{icon} {task['id'][:8]} — {label} — {task['kind']}"
         if task["status"] == "rejected" and task["reviewer_note"]:
             line += f" — {task['reviewer_note']}"
         lines.append(line)
 
     withdrawal_lines = [
-        f"• #{item['id']} — {item['amount_cents'] / 100:.2f}$ — "
-        f"{tr(lang, withdrawal_key.get(item['status'], 'wd_requested'))}"
+        f"{WITHDRAWAL_ICON.get(item['status'], '•')} #{item['id']} — "
+        f"{item['amount_cents'] / 100:.2f}$ — {tr(lang, WITHDRAWAL_KEY.get(item['status'], 'wd_requested'))}"
         for item in withdrawals
     ]
 
-    body = (
-        f"👤 {tr(lang, 'account_title')}\n\n"
-        + tr(
-            lang,
-            "account_body",
-            balance=f"{balance_cents / 100:.2f}",
-            wallet=wallet,
-            summary=tr(lang, "account_summary", a=accepted, r=rejected, p=pending),
-            tasks=f"{tr(lang, 'account_tasks')}\n" + ("\n".join(lines) if lines else tr(lang, "account_no_tasks")),
-            withdrawals=f"{tr(lang, 'account_withdrawals')}\n"
-            + ("\n".join(withdrawal_lines) if withdrawal_lines else tr(lang, "account_no_withdrawals")),
-        )
+    body = tr(
+        lang,
+        "account_body",
+        balance=f"{balance_cents / 100:.2f}",
+        wallet=wallet,
+        summary=tr(lang, "account_summary", a=accepted, r=rejected, p=pending),
+        tasks=f"{tr(lang, 'account_tasks')}\n" + ("\n".join(lines) if lines else tr(lang, "account_no_tasks")),
+        withdrawals=f"{tr(lang, 'account_withdrawals')}\n"
+        + ("\n".join(withdrawal_lines) if withdrawal_lines else tr(lang, "account_no_withdrawals")),
     )
+    text = f"👤 {tr(lang, 'account_title')}\n\n{body}"
 
     rows: list[list[InlineKeyboardButton]] = []
     for task in tasks:
@@ -252,30 +292,9 @@ def account_screen(
             )
     rows.append(
         [
+            InlineKeyboardButton(f"💳 {tr(lang, 'btn_change_wallet')}", callback_data="act:change_wallet"),
             InlineKeyboardButton(f"🔗 {tr(lang, 'btn_share')}", callback_data="share"),
-            InlineKeyboardButton(f"↩️ {tr(lang, 'btn_menu')}", callback_data="menu"),
         ]
     )
-    return body, InlineKeyboardMarkup(rows)
-
-
-def wallet_picker_screen(lang: str, *, balance_cents: int) -> tuple[str, InlineKeyboardMarkup]:
-    """شاشة تغيير المحفظة من داخل «حسابي»."""
-    text = (
-        f"💳 {tr(lang, 'wallet_title')}\n\n"
-        f"{tr(lang, 'account_body', balance=f"{balance_cents / 100:.2f}", wallet='', summary='', tasks='', withdrawals='')}"
-    )
-    buttons = [
-        InlineKeyboardButton(f"{icon} {tr(lang, label_key)}", callback_data=f"wallet:{key}")
-        for key, icon, label_key in WALLETS
-    ]
-    keyboard = InlineKeyboardMarkup(_rows(buttons, width=2) + [_nav_row(lang, back_to="menu")])
-    return text, keyboard
-
-
-def cancelled_screen(lang: str) -> tuple[str, InlineKeyboardMarkup]:
-    text = f"🚫 {tr(lang, 'cancelled')}"
-    keyboard = InlineKeyboardMarkup(
-        [[InlineKeyboardButton(f"▶️ {tr(lang, 'restart')}", callback_data="start")]]
-    )
-    return text, keyboard
+    rows.append([menu_button(lang)])
+    return text, InlineKeyboardMarkup(rows)
