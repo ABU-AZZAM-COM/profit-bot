@@ -26,6 +26,11 @@ WORKER_RESTART_MIN_DELAY = 2
 WORKER_RESTART_MAX_DELAY = 30
 WORKER_STABLE_SECONDS = 60
 
+# تأخير تشغيل العمال بعد بدء النسخة الجديدة: يمنع تداخل نشر Render (النسخة القديمة
+# والجديدة معاً) من استخدام جلسة Pyrogram نفسها في نفس اللحظة (AUTH_KEY_DUPLICATED)
+# ويمنع تضارب polling لبوت تيليجرام أثناء النشر.
+WORKER_START_DELAYS = {"bot_adapter": 20, "pyrogram_client": 60}
+
 workers: dict[str, subprocess.Popen] = {}
 _restart_delays: dict[str, int] = {name: WORKER_RESTART_MIN_DELAY for name in WORKER_SCRIPTS}
 _started_at: dict[str, float] = {}
@@ -138,15 +143,17 @@ def monitor_workers() -> None:
     while not _shutdown.wait(WORKER_CHECK_INTERVAL):
         for name, script in WORKER_SCRIPTS.items():
             process = workers.get(name)
+            if process is None:
+                # لم يبدأ بعد حسب جدول WORKER_START_DELAYS.
+                continue
             now = time.monotonic()
-            if process is not None and process.poll() is None:
+            if process.poll() is None:
                 if now - _started_at.get(name, now) >= WORKER_STABLE_SECONDS:
                     _restart_delays[name] = WORKER_RESTART_MIN_DELAY
                 continue
             delay = _restart_delays[name]
             print(
-                f"[render] worker {name} stopped (exit={process.poll() if process else 'none'}); "
-                f"restart in {delay}s",
+                f"[render] worker {name} stopped (exit={process.poll()}); restart in {delay}s",
                 flush=True,
             )
             for line in _worker_log_tail(name):
@@ -158,6 +165,23 @@ def monitor_workers() -> None:
             except Exception as error:  # pragma: no cover - يعتمد على بيئة التشغيل
                 print(f"[render] failed to restart {name}: {error}", flush=True)
             _restart_delays[name] = min(delay * 2, WORKER_RESTART_MAX_DELAY)
+
+
+def start_workers_delayed() -> None:
+    """يشغّل العمال بعد تأخير مناسب لكل عامل؛ الخدمة تستجيب لـ /ping فوراً."""
+    began = time.monotonic()
+    for name, script in WORKER_SCRIPTS.items():
+        delay = WORKER_START_DELAYS.get(name, 0)
+        remaining = delay - (time.monotonic() - began)
+        if remaining > 0 and _shutdown.wait(remaining):
+            return
+        if name in workers and workers[name] is not None:
+            continue
+        try:
+            start_worker(name, script)
+            print(f"[render] worker {name} started after {delay}s", flush=True)
+        except Exception as error:  # pragma: no cover - يعتمد على بيئة التشغيل
+            print(f"[render] failed to start {name}: {error}", flush=True)
 
 
 def stop_workers(processes: dict[str, subprocess.Popen]) -> None:
@@ -184,8 +208,9 @@ def main() -> None:
     global _monitor_thread
     validate_environment()
     try:
-        for name, script in WORKER_SCRIPTS.items():
-            start_worker(name, script)
+        threading.Thread(
+            target=start_workers_delayed, name="worker-starter", daemon=True
+        ).start()
         _monitor_thread = threading.Thread(
             target=monitor_workers, name="worker-monitor", daemon=True
         )
