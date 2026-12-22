@@ -1,13 +1,19 @@
 """لوحة تحكم محلية احترافية: مراجعة المهام، المخزون، المستخدمون، السحوبات، الأكواد، الأنواع."""
 
+import asyncio
+import csv
+import io
+import json
+from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile, Depends, Request
+from fastapi.responses import HTMLResponse, StreamingResponse, RedirectResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import store
 from config import (
+    ADMIN_TOKEN,
     DAILY_MIN_IMAGES,
     DAILY_PENALTY_PERCENT,
     DASHBOARD_PORT,
@@ -15,7 +21,78 @@ from config import (
     WRONG_CATEGORY_PENALTY_CENTS,
 )
 
-app = FastAPI(title="لوحة تحكم البوت")
+app = FastAPI(
+    title="لوحة تحكم البوت",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
+
+
+async def verify_admin(request: Request):
+    """التحقق من التوكن في الرأس أو الكوكيز أو المعاملات."""
+    if not ADMIN_TOKEN:
+        # إذا لم يتم ضبط توكن، اللوحة تعمل محلياً فقط ولا تسمح بالوصول الخارجي
+        if request.client and request.client.host not in (
+            "127.0.0.1",
+            "localhost",
+            "testclient",
+        ):
+            raise HTTPException(status_code=403, detail="Admin token not configured on server")
+        return
+
+    token = (
+        request.headers.get("X-Admin-Token")
+        or request.query_params.get("token")
+        or request.cookies.get("admin_token")
+    )
+    if token != ADMIN_TOKEN:
+        raise HTTPException(status_code=401, detail="Invalid admin token")
+
+
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    # قائمة المسارات التي لا تتطلب مصادقة
+    public_paths = ("/login", "/ping", "/health")
+    if any(request.url.path.startswith(p) for p in public_paths):
+        return await call_next(request)
+
+    try:
+        await verify_admin(request)
+    except HTTPException as e:
+        if request.url.path.startswith("/api/"):
+            return JSONResponse({"detail": e.detail}, status_code=e.status_code)
+        return RedirectResponse(url="/login")
+
+    return await call_next(request)
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page(token: str | None = None):
+    if token and token == ADMIN_TOKEN:
+        resp = RedirectResponse(url="/")
+        resp.set_cookie("admin_token", token, httponly=True, samesite="lax")
+        return resp
+    return """
+    <!doctype html>
+    <html lang="ar" dir="rtl">
+    <head><meta charset="utf-8"><title>تسجيل الدخول</title>
+    <style>
+        body{background:#0b1120;color:#e8eefb;font-family:sans-serif;display:grid;place-items:center;height:100vh;margin:0}
+        form{background:#131c31;padding:25px;border-radius:12px;border:1px solid #263450;width:300px}
+        input{width:100%;padding:10px;margin:10px 0;background:#1a2540;border:1px solid #263450;color:#fff;border-radius:6px}
+        button{width:100%;padding:10px;background:#3b82f6;border:none;color:#fff;border-radius:6px;cursor:pointer}
+    </style>
+    </head>
+    <body>
+    <form method="get" action="/login">
+        <h3 style="margin-top:0">لوحة الإدارة</h3>
+        <input type="password" name="token" placeholder="أدخل رمز الإدارة" required>
+        <button type="submit">دخول</button>
+    </form>
+    </body>
+    </html>
+    """
 
 PAGE = r"""<!doctype html>
 <html lang="ar" dir="rtl">
@@ -110,6 +187,7 @@ PAGE = r"""<!doctype html>
     <button data-tab="codes">أكواد الدخول</button>
     <button data-tab="categories">أنواع الصور</button>
     <button data-tab="audit">سجل العمليات</button>
+    <button data-tab="commandCenter">???? ???????</button>
   </nav>
 
   <div id="tasks" class="tab"></div>
@@ -120,6 +198,7 @@ PAGE = r"""<!doctype html>
   <div id="codes" class="tab hidden"></div>
   <div id="categories" class="tab hidden"></div>
   <div id="audit" class="tab hidden"></div>
+  <div id="commandCenter" class="tab hidden"></div>
 </main>
 <div id="toast"></div>
 
@@ -205,6 +284,7 @@ async function renderTab(){
   if(state.tab==='codes') return renderCodes();
   if(state.tab==='categories') return renderCategories();
   if(state.tab==='audit') return renderAudit();
+  if(state.tab==='commandCenter') return renderCommandCenter();
 }
 
 /* ------------------------------------------------------------ المهام */
@@ -456,25 +536,31 @@ async function renderUsers(){
     <div class="card">
       <div class="meta"><code>${u.telegram_id}</code> @${esc(u.username||'—')} ${esc(u.language)}
         ${u.gender?`<span class="badge">${u.gender==='female'?'أنثى':'ذكر'}</span>`:''}
-        ${u.banned?'<span class="badge danger">موقوف</span>':''}</div>
-      <div class="desc">الرصيد: <b>${(u.balance_cents/100).toFixed(2)}$</b> — محفظة: ${esc(u.wallet_type||'—')}
+        ${u.banned?'<span class="badge danger">محظور</span>':''}</div>
+      <div class="desc">الرصيد: <b>${(u.balance_cents/100).toFixed(2)}$</b> — المحفظة: ${esc(u.wallet_type||'—')}
         ${u.wallet_address?'<br>العنوان: <code>'+esc(u.wallet_address)+'</code>':''}<br>
         إحالات: ${u.referral_count} — طلبات سحب: ${u.withdrawal_requests||0}</div>
       <div class="row">
         <button class="act" onclick="openUser(${u.telegram_id})">تفاصيل</button>
-        <button class="act ${u.banned?'ok':'danger'}" onclick="toggleBan(${u.telegram_id},${u.banned?0:1})">${u.banned?'إلغاء الإيقاف':'إيقاف'}</button>
+        <button class="act ${u.banned?'ok':'danger'}" onclick="toggleBan(${u.telegram_id},${u.banned?0:1})">${u.banned?'إلغاء الحظر':'حظر'}</button>
+        <a class="act ghost" href="/api/users/${u.telegram_id}/ledger.csv" target="_blank">كشف CSV</a>
       </div>
       <div id="detail-${u.telegram_id}"></div>
-    </div>`).join('') + `</div>` : `<div class="empty">لا يوجد مستخدمون.</div>`;
-  if(state.user) await openUser(state.user, true);
+    </div>`).join('') + `</div>` : `<div class="empty">لا يوجد مستخدمون.</div>`;  if(state.user) await openUser(state.user, true);
 }
 async function openUser(id, keepScroll){
   state.user = id;
-  const detail = await api('/api/users/'+id);
+  const [detail, ledger] = await Promise.all([api('/api/users/'+id), api('/api/users/'+id+'/ledger?limit=200')]);
   const u = detail.user;
   const logs = detail.logs.map(l=>`<li>${esc(l.created_at)} — ${(l.amount_cents/100).toFixed(2)}$ — ${esc(l.reason||'—')}</li>`).join('');
-  const tasks = detail.tasks.map(t=>`<li>${esc(t.created_at)} — ${statusBadge(t.status)} ${t.category?'· '+esc(t.category):''} — ${t.points||0} نقطة</li>`).join('');
-  const wd = detail.withdrawals.map(w=>`<li>#${w.id} — ${(w.amount_cents/100).toFixed(2)}$ — ${esc(w.status)}</li>`).join('');
+  const tasks = detail.tasks.map(t=>`<li>${esc(t.created_at)} — ${statusBadge(t.status)} ${t.category?'· '+esc(t.category):''} — ${t.points||0} نقطة ${t.image_path?`— <a href="/media/${encodeURIComponent(t.image_path)}" target="_blank">صورة</a>`:''}</li>`).join('');
+  const wd = detail.withdrawals.map(w=>`<li>#${w.id} — ${(w.amount_cents/100).toFixed(2)}$ — ${esc(w.status)} — ${esc(w.created_at||'')}</li>`).join('');
+  const led = (ledger.events||[]).map(e=>`<tr>
+    <td style="padding:6px">${esc(e.date||'')}</td>
+    <td style="padding:6px">${esc(e.label||e.kind||'')}</td>
+    <td style="padding:6px;direction:ltr">${(Number(e.amount_cents||0)/100).toFixed(2)}$</td>
+    <td style="padding:6px;direction:ltr"><b>${(Number(e.running_balance_cents||0)/100).toFixed(2)}$</b></td>
+  </tr>`).join('');
   $(`detail-${id}`).innerHTML = `
     <div class="decide" style="margin-top:12px">
       <div class="line1">
@@ -483,30 +569,33 @@ async function openUser(id, keepScroll){
       </div>
       <div class="line1">
         <input id="balAmount-${id}" type="number" step="0.01" value="${(u.balance_cents/100).toFixed(2)}" style="width:120px" title="المبلغ بالدولار">
-        <input id="balReason-${id}" placeholder="السبب (تحويل أموال / مخالفة)" style="flex:1;min-width:180px">
+        <input id="balReason-${id}" placeholder="السبب (مطلوب للخصم / الإضافة)" style="flex:1;min-width:180px">
         <button class="act ok" onclick="setBalance(${id},'set')">تعيين</button>
         <button class="act" onclick="setBalance(${id},'add')">إضافة</button>
         <button class="act danger" onclick="setBalance(${id},'clear')">تصفير الرصيد</button>
       </div>
+      <div class="line1" style="margin-top:8px">
+        <a class="act ghost" href="/api/users/${id}/ledger.csv" target="_blank">تنزيل كشف الحساب CSV</a>
+        <button class="act ghost" onclick="notifyUser(${id})">إرسال إشعار لهذا المستخدم</button>
+      </div>
       <div class="line2">
+        <details open><summary>كشف الحساب (${ledger.count||0}) — رصيد افتتاحي ${(Number(ledger.opening_balance_cents||0)/100).toFixed(2)}$ / ختامي ${(Number(ledger.closing_balance_cents||0)/100).toFixed(2)}$</summary>
+          ${(ledger.events||[]).length ? `<div style="overflow:auto"><table style="width:100%;border-collapse:collapse">
+            <tr><th style="text-align:right;padding:6px">التاريخ</th><th>الحركة</th><th>المبلغ</th><th>الرصيد بعد الحركة</th></tr>${led}
+          </table></div>` : '<div class="empty">لا توجد حركات.</div>'}
+        </details>
         <details><summary>سجل الرصيد (${detail.logs.length})</summary><ul>${logs||'<li>لا يوجد</li>'}</ul></details>
         <details><summary>سجل المهام (${detail.tasks.length})</summary><ul>${tasks||'<li>لا يوجد</li>'}</ul></details>
         <details><summary>سجل السحوبات (${detail.withdrawals.length})</summary><ul>${wd||'<li>لا يوجد</li>'}</ul></details>
       </div>
     </div>`;
 }
-async function setBalance(id, mode){
-  const amountEl = document.getElementById('balAmount-'+id);
-  const reasonEl = document.getElementById('balReason-'+id);
-  const dollars = parseFloat(amountEl ? amountEl.value : '0') || 0;
-  const body = {mode, amount: Math.round(dollars*100), reason: reasonEl ? reasonEl.value : ''};
-  if(mode==='clear' && !confirm('تصفير رصيد المستخدم بالكامل؟')) return;
-  if(mode!=='clear' && !confirm(`تعديل رصيد المستخدم إلى ${dollars.toFixed(2)}$؟ سيُسجّل في سجل العمليات.`)) return;
+async function notifyUser(id){
+  const text = prompt('اكتب نص الإشعار للمستخدم ' + id + ':');
+  if(!text || !text.trim()) return;
   try{
-    const res = await api(`/api/users/${id}/balance`,{method:'PATCH',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify(body)});
-    toast(`الرصيد الآن ${(res.balance_cents/100).toFixed(2)}$`,'ok');
-    load();
+    const r = await api('/api/broadcast',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:text.trim(), user_ids:[id]})});
+    toast('تمت جدولة الإشعار','ok'); load();
   }catch(e){}
 }
 async function toggleBan(id, banned){
@@ -596,6 +685,90 @@ async function deleteCategory(key){
   try{ await api(`/api/categories/${encodeURIComponent(key)}`,{method:'DELETE'}); toast('تم الحذف','ok'); load(); }catch(e){}
 }
 
+/* ------------------------------------------------------------ مركز القيادة */
+let _sse = null;
+function startLive(){
+  if(_sse) return;
+  try{
+    _sse = new EventSource('/api/stream');
+    _sse.onmessage = (ev)=>{
+      try{
+        const d = JSON.parse(ev.data);
+        const el = $('liveMeta');
+        if(el) el.textContent = `مهام معلّقة: ${d.pending_tasks||0} · أوامر معلّقة: ${d.pending_commands||0} · ${new Date(d.time||Date.now()).toLocaleTimeString('ar-EG')}`;
+      }catch(e){}
+    };
+    _sse.onerror = ()=>{ };
+  }catch(e){}
+}
+async function renderCommandCenter(){
+  const [sys, cmds] = await Promise.all([api('/api/system'), api('/api/commands?limit=50')]);
+  const signature = JSON.stringify([sys.time, sys.warnings, (sys.processes||[]).map(p=>p.pid), (cmds.items||[]).map(c=>c.id+':'+c.status)]);
+  if(!changed('commandCenter', signature)) return;
+  const warn = (sys.warnings||[]).map(w=>`<div class="toast err" style="position:static;animation:none">${esc(w)}</div>`).join('');
+  const procs = (sys.processes||[]).length ? `<table style="width:100%;border-collapse:collapse">
+    <tr><th style="text-align:right;padding:6px">PID</th><th>العملية</th><th>مدة التشغيل</th></tr>
+    ${(sys.processes||[]).map(p=>`<tr><td style="padding:6px"><code>${p.pid}</code></td><td style="padding:6px;word-break:break-all">${esc((p.cmd||'').slice(-120))}</td><td style="padding:6px">${Math.floor((p.uptime_seconds||0)/60)} د</td></tr>`).join('')}
+  </table>` : `<div class="empty">لا توجد عمليات مرصودة (قد يكون psutil غير متاح).</div>`;
+  const cmdRows = (cmds.items||[]).map(c=>{
+    const p = typeof c.payload==='string'?c.payload:JSON.stringify(c.payload||{});
+    return `<tr><td style="padding:6px"><code>${c.id}</code></td><td style="padding:6px">${esc(c.action)}</td><td style="padding:6px">${esc(c.status)}</td><td style="padding:6px;max-width:340px;word-break:break-word">${esc((p||'').slice(0,140))}</td><td style="padding:6px">${esc(c.created_at||'')}</td></tr>`;
+  }).join('');
+  $('commandCenter').innerHTML = `
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <div>
+          <div style="font-weight:700;font-size:16px">مركز القيادة</div>
+          <div class="meta" id="liveMeta">اتصال حي عبر SSE — يتم التحديث تلقائياً</div>
+        </div>
+        <div class="row">
+          <a class="act ghost" href="/api/export/users.csv">تصدير المستخدمين CSV</a>
+          <button class="act ghost" onclick="load()">تحديث</button>
+        </div>
+      </div>
+      ${warn}
+    </div>
+    <div class="grid">
+      <div class="card">
+        <div style="font-weight:700;margin-bottom:8px">حالة العاملات المحلية</div>
+        ${procs}
+        <div class="meta" style="margin-top:8px">المسار: <code>${esc(sys.db_path||'')}</code></div>
+      </div>
+      <div class="card">
+        <div style="font-weight:700;margin-bottom:8px">إرسال إشعار للمستخدمين</div>
+        <div class="meta">يُرسل عبر طابور أوامر البوت. اترك المعرّفات فارغاً للإرسال لكل غير المحظورين.</div>
+        <textarea id="bcText" rows="4" style="width:100%;margin-top:8px" placeholder="نص الإشعار: عروض، مكافآت، خصومات، تحديثات..."></textarea>
+        <input id="bcIds" style="width:100%;margin-top:8px" placeholder="معرّفات المستخدمين مفصولة بفواصل (اختياري) مثال: 123,456">
+        <div class="row" style="margin-top:8px">
+          <button class="act" onclick="sendBroadcast()">إرسال الإشعار</button>
+          <span class="muted">سيُسجَّل في سجل العمليات.</span>
+        </div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:12px">
+      <div style="font-weight:700;margin-bottom:8px">آخر أوامر البوت / الإشعارات</div>
+      ${(cmds.items||[]).length ? `<div style="overflow:auto"><table style="width:100%;border-collapse:collapse">
+        <tr><th style="text-align:right;padding:6px">#</th><th>الإجراء</th><th>الحالة</th><th>البيانات</th><th>الوقت</th></tr>
+        ${cmdRows}
+      </table></div>` : `<div class="empty">لا توجد أوامر بعد.</div>`}
+    </div>`;
+}
+
+async function sendBroadcast(){
+  const text = $('bcText').value.trim();
+  if(!text) return toast('اكتب نص الإشعار أولاً','err');
+  const idsRaw = $('bcIds').value.trim();
+  const user_ids = idsRaw ? idsRaw.split(/[ ,\n]+/).map(x=>x.trim()).filter(Boolean) : undefined;
+  const msg = user_ids ? `إرسال إلى ${user_ids.length} مستخدم؟` : 'إرسال إلى كل المستخدمين غير المحظورين؟';
+  if(!confirm(msg)) return;
+  try{
+    const r = await api('/api/broadcast',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text, user_ids})});
+    toast(`تمت جدولة الإشعار لـ ${r.sent} مستخدم`,'ok');
+    $('bcText').value=''; $('bcIds').value='';
+    load();
+  }catch(e){}
+}
+
 /* ------------------------------------------------------------ سجل العمليات */
 async function renderAudit(){
   const data = await api('/api/audit');
@@ -622,6 +795,7 @@ document.querySelectorAll('#tabs button').forEach(b=>b.onclick = ()=>{
 });
 
 load().catch(()=>{});
+startLive();
 setInterval(async()=>{
   if(document.hidden || isTyping()) return;
   try{ await load(); }catch(e){}
@@ -638,8 +812,23 @@ def _media_url(path: str | None) -> str:
     return str(Path(path).name) if path else ""
 
 
+def _csv_response(filename: str, fieldnames: list[str], rows: list[dict]) -> StreamingResponse:
+    output = io.StringIO()
+    writer = csv.DictWriter(output, fieldnames=fieldnames, extrasaction="ignore")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({key: row.get(key, "") for key in fieldnames})
+    output.seek(0)
+    headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+    return StreamingResponse(iter([output.getvalue()]), media_type="text/csv; charset=utf-8", headers=headers)
+
+
 @app.get("/", response_class=HTMLResponse)
-def index() -> str:
+async def index(request: Request):
+    try:
+        await verify_admin(request)
+    except HTTPException:
+        return RedirectResponse(url="/login")
     return PAGE
 
 
@@ -677,9 +866,155 @@ def audit() -> dict:
     return {"items": store.list_admin_actions(limit=200)}
 
 
+@app.get("/api/system")
+def system_status() -> dict:
+    """حالة محلية آمنة للعاملات دون كشف أي أسرار."""
+    import time
+
+    procs = []
+    try:
+        import psutil  # type: ignore
+
+        for p in psutil.process_iter(["pid", "name", "cmdline", "create_time"]):
+            try:
+                cmd = " ".join(p.info.get("cmdline") or [])
+            except Exception:
+                cmd = ""
+            low = cmd.lower()
+            if any(
+                marker in low
+                for marker in ("run_all.py", "bot_adapter.py", "pyrogram_client.py", "dashboard.py")
+            ):
+                procs.append(
+                    {
+                        "pid": p.info["pid"],
+                        "name": p.info.get("name") or "",
+                        "cmd": cmd[-260:],
+                        "uptime_seconds": max(
+                            0, int(time.time() - float(p.info.get("create_time") or time.time()))
+                        ),
+                    }
+                )
+    except Exception:
+        # psutil غير متاح: نرجع حالة جزئية دون فشل.
+        procs = []
+
+    pyros = [p for p in procs if "pyrogram_client.py" in p["cmd"].lower()]
+    bots = [p for p in procs if "bot_adapter.py" in p["cmd"].lower()]
+    warnings = []
+    if len(pyros) > 1:
+        warnings.append("يوجد أكثر من عميل Pyrogram يعمل محلياً؛ قد يسبب AUTH_KEY_DUPLICATED.")
+    if procs and not bots:
+        warnings.append("لا يوجد bot_adapter.py يعمل حالياً.")
+    if procs and not pyros:
+        warnings.append("لا يوجد pyrogram_client.py يعمل حالياً.")
+    return {
+        "ok": True,
+        "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "processes": procs,
+        "warnings": warnings,
+        "db_path": str(store.DB_PATH),
+        "media_dir": str(store.MEDIA_DIR),
+    }
+
+
 @app.get("/api/messages")
 def messages() -> dict:
     return {"items": store.list_messages(limit=100), "stats": store.stats()}
+
+
+@app.get("/api/commands")
+def commands(status: str | None = None, limit: int = Query(200, ge=1, le=1000)) -> dict:
+    """قائمة الأوامر الداخلية (إشعارات/إجراءات) لمراقبة التنفيذ."""
+    return {"items": store.list_commands(limit=limit, status=status or None)}
+
+
+@app.get("/api/export/users.csv")
+def export_users_csv():
+    items = store.list_users(limit=5000)
+    totals = store.withdrawal_totals_by_user()
+    rows = []
+    for item in items:
+        summary = totals.get(item["telegram_id"], {})
+        rows.append(
+            {
+                "telegram_id": item["telegram_id"],
+                "username": item.get("username") or "",
+                "language": item.get("language") or "",
+                "wallet_type": item.get("wallet_type") or "",
+                "wallet_address": item.get("wallet_address") or "",
+                "balance_cents": item.get("balance_cents") or 0,
+                "balance_usd": f"{int(item.get('balance_cents') or 0) / 100:.2f}",
+                "points_total": store.user_points_total(item["telegram_id"]),
+                "referral_count": item.get("referral_count") or 0,
+                "withdrawal_requests": summary.get("requests", 0),
+                "withdrawn_cents": summary.get("total_cents", 0),
+                "banned": item.get("banned") or 0,
+                "created_at": item.get("created_at") or "",
+            }
+        )
+    return _csv_response(
+        "users_export.csv",
+        [
+            "telegram_id",
+            "username",
+            "language",
+            "wallet_type",
+            "wallet_address",
+            "balance_cents",
+            "balance_usd",
+            "points_total",
+            "referral_count",
+            "withdrawal_requests",
+            "withdrawn_cents",
+            "banned",
+            "created_at",
+        ],
+        rows,
+    )
+
+
+@app.post("/api/broadcast")
+def broadcast(body: dict) -> dict:
+    """إرسال إشعار لمستخدم واحد أو لعدة مستخدمين عبر قائمة أوامر البوت."""
+    text = str(body.get("text", "")).strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="نص الإشعار مطلوب")
+    user_ids = body.get("user_ids")
+    targets: list[int] = []
+    if isinstance(user_ids, list) and user_ids:
+        for raw in user_ids:
+            try:
+                targets.append(int(raw))
+            except (TypeError, ValueError):
+                continue
+    else:
+        targets = [int(u["telegram_id"]) for u in store.list_users(limit=5000) if not u.get("banned")]
+    if not targets:
+        raise HTTPException(status_code=400, detail="لا يوجد مستخدمون مستهدفون")
+    sent = 0
+    for uid in targets[:5000]:
+        store.add_command(None, "bot", "notify", {"user_id": uid, "text": text})
+        sent += 1
+    store.add_admin_action("إشعار جماعي", f"{sent} مستخدم", text[:200])
+    return {"ok": True, "sent": sent}
+
+
+@app.get("/api/stream")
+async def stream():
+    """قناة تحديث حي (SSE) لإبقاء اللوحة متصلة دون استطلاع فقط."""
+
+    async def gen():
+        while True:
+            payload = {
+                "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "pending_tasks": store.stats().get("pending_tasks", 0),
+                "pending_commands": store.stats().get("pending_commands", 0),
+            }
+            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            await asyncio.sleep(3)
+
+    return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
 
 @app.post("/api/action")
@@ -876,19 +1211,68 @@ def task_delete(task_id: str) -> dict:
 
 @app.get("/api/users/{telegram_id}")
 def user_detail(telegram_id: int) -> dict:
-    """تفاصيل المستخدم: الرصيد والنقاط وسجل المهام والسحوبات وسجل الرصيد."""
     user = store.get_user(telegram_id)
     if not user:
-        raise HTTPException(status_code=404, detail="المستخدم غير موجود")
-    tasks = [task for task in store.list_tasks(limit=500) if task["user_id"] == telegram_id]
+        raise HTTPException(status_code=404, detail="???????? ??? ?????")
+    tasks = store.list_user_tasks(telegram_id, limit=100)
+    for item in tasks:
+        path = item.get("file_path")
+        if not path and item.get("stock_id"):
+            stock = store.get_stock(item["stock_id"])
+            path = stock["file_path"] if stock else None
+        item["image_path"] = _media_url(path)
     return {
         "user": user,
         "points": store.user_points_total(telegram_id),
         "tasks": tasks,
-        "withdrawals": store.list_withdrawals(user_id=telegram_id, limit=20),
-        "logs": store.balance_logs(telegram_id, limit=30),
+        "withdrawals": store.list_withdrawals(user_id=telegram_id, limit=100),
+        "logs": store.balance_logs(telegram_id, limit=100),
         "summary": store.user_task_summary(telegram_id),
     }
+
+
+@app.get("/api/users/{telegram_id}/ledger")
+def user_ledger(telegram_id: int, limit: int = Query(1000, ge=1, le=5000)) -> dict:
+    user = store.get_user(telegram_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="???????? ??? ?????")
+    events = store.user_ledger(telegram_id, limit=limit)
+    opening = 0
+    if events:
+        oldest = events[-1]
+        opening = int(oldest.get("running_balance_cents", 0)) - int(oldest.get("amount_cents", 0))
+    return {
+        "user": user,
+        "opening_balance_cents": opening,
+        "closing_balance_cents": int(user["balance_cents"]),
+        "events": events,
+        "count": len(events),
+    }
+
+
+@app.get("/api/users/{telegram_id}/ledger.csv")
+def user_ledger_csv(telegram_id: int, limit: int = Query(5000, ge=1, le=10000)):
+    user = store.get_user(telegram_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="???????? ??? ?????")
+    events = list(reversed(store.user_ledger(telegram_id, limit=limit)))
+    rows = []
+    for item in events:
+        rows.append({
+            "date": item.get("date", ""),
+            "kind": item.get("kind", ""),
+            "label": item.get("label", ""),
+            "amount_cents": item.get("amount_cents", 0),
+            "amount_usd": f"{int(item.get('amount_cents', 0)) / 100:.2f}",
+            "running_balance_cents": item.get("running_balance_cents", 0),
+            "running_balance_usd": f"{int(item.get('running_balance_cents', 0)) / 100:.2f}",
+            "ref": item.get("ref", ""),
+        })
+    return _csv_response(
+        f"user_{telegram_id}_ledger.csv",
+        ["date", "kind", "label", "amount_cents", "amount_usd", "running_balance_cents", "running_balance_usd", "ref"],
+        rows,
+    )
 
 
 @app.patch("/api/users/{telegram_id}/balance")

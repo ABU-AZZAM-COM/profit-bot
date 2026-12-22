@@ -13,6 +13,7 @@ API_ID = os.getenv("API_ID", "").strip()
 API_HASH = os.getenv("API_HASH", "").strip()
 PYROGRAM_SESSION_STRING = os.getenv("PYROGRAM_SESSION_STRING", "").strip()
 FORWARD_CHAT_ID = os.getenv("FORWARD_CHAT_ID", "").strip()
+ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "").strip()
 
 
 def _int_setting(name: str, default: int) -> int:

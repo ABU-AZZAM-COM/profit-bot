@@ -378,6 +378,20 @@ def pending_commands(source: str) -> list[dict]:
     return [dict(row) for row in rows]
 
 
+def list_commands(limit: int = 200, status: str | None = None) -> list[dict]:
+    with connect() as connection:
+        if status:
+            rows = connection.execute(
+                "SELECT * FROM commands WHERE status = ? ORDER BY id DESC LIMIT ?",
+                (status, limit),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                "SELECT * FROM commands ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def finish_command(command_id: int, ok: bool, result: str = "") -> None:
     with connect() as connection:
         connection.execute(
@@ -980,6 +994,19 @@ def list_tasks(status: str | None = None, limit: int = 100) -> list[dict]:
     return [dict(row) for row in rows]
 
 
+def list_user_tasks(user_id: int, limit: int = 200) -> list[dict]:
+    """كل مهام مستخدم معيّن للعرض في ملفه الشخصي."""
+    with connect() as connection:
+        rows = connection.execute(
+            """
+            SELECT * FROM tasks WHERE user_id = ?
+            ORDER BY created_at DESC LIMIT ?
+            """,
+            (user_id, limit),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def daily_images_sent(user_id: int, day: str | None = None) -> int:
     """عدد الصور التي أرسلها المستخدم اليوم (تُحتسب للحافز اليومي)."""
     day = day or datetime.now(timezone.utc).date().isoformat()
@@ -1028,6 +1055,15 @@ def review_task(
                 "UPDATE users SET balance_cents = balance_cents + ? WHERE telegram_id = ?",
                 (reward, task["user_id"]),
             )
+            connection.execute(
+                "INSERT INTO balance_logs (user_id, amount_cents, reason, created_at) VALUES (?,?,?,?)",
+                (
+                    task["user_id"],
+                    reward,
+                    f"مكافأة مهمة مقبولة ({task.get('kind') or ''}{' - ' + (task.get('category') or '') if task.get('category') else ''})".strip(),
+                    _now(),
+                ),
+            )
         if penalty_cents:
             connection.execute(
                 "UPDATE users SET balance_cents = balance_cents - ? WHERE telegram_id = ?",
@@ -1059,6 +1095,103 @@ def balance_logs(user_id: int, limit: int = 50) -> list[dict]:
         ).fetchall()
     return [dict(row) for row in rows]
 
+
+def user_ledger(user_id: int, limit: int = 1000) -> list[dict]:
+    """كشف حساب موحّد لمستخدم مبني على سجل الرصيد الفعلي + تسوية الإحالات."""
+    user = get_user(user_id)
+    if not user:
+        return []
+    events: list[dict] = []
+
+    with connect() as connection:
+        log_rows = connection.execute(
+            "SELECT id, amount_cents, reason, created_at FROM balance_logs WHERE user_id = ? ORDER BY id ASC",
+            (user_id,),
+        ).fetchall()
+        ref_row = connection.execute(
+            "SELECT referral_rewards, referral_count, created_at FROM users WHERE telegram_id = ?",
+            (user_id,),
+        ).fetchone()
+        # للمعلومة: حالة السحوبات (لعرض الطلبات حتى لو لم يكن لها أثر مالي منفصل)
+        wd_rows = connection.execute(
+            "SELECT id, amount_cents, status, created_at, wallet_type, wallet_address FROM withdrawals WHERE user_id = ?",
+            (user_id,),
+        ).fetchall()
+
+    for row in log_rows:
+        reason = row["reason"] or "تعديل رصيد"
+        amount = int(row["amount_cents"] or 0)
+        kind = "balance_log"
+        if reason.startswith("مكافأة مهمة"):
+            kind = "task_reward"
+        elif reason.startswith("طلب سحب #") and "حجز" in reason:
+            kind = "withdrawal_requested"
+        elif reason.startswith("إرجاع رصيد بسبب رفض السحب"):
+            kind = "withdrawal_rejected_refund"
+        elif reason.startswith("تأكيد دفع السحب"):
+            kind = "withdrawal_paid"
+        elif reason.startswith("خصم"):
+            kind = "penalty"
+        events.append(
+            {
+                "kind": kind,
+                "date": row["created_at"],
+                "amount_cents": amount,
+                "label": reason,
+                "ref": str(row["id"]),
+                "meta": {"source": "balance_log"},
+            }
+        )
+
+    # تسوية إحالات (إن وُجدت) — قد لا يكون لها سجل في balance_logs في البيانات القديمة
+    if ref_row:
+        ref_rewards = int(ref_row["referral_rewards"] or 0)
+        if ref_rewards > 0:
+            has_ref_log = any("إحالة" in str(e.get("label", "")) for e in events)
+            if not has_ref_log:
+                events.append(
+                    {
+                        "kind": "referral_reward",
+                        "date": ref_row["created_at"],
+                        "amount_cents": ref_rewards,
+                        "label": f"مكافآت إحالة ({int(ref_row['referral_count'] or 0)} إحالة)",
+                        "ref": f"ref:{user_id}",
+                        "meta": {"referral_count": int(ref_row["referral_count"] or 0), "source": "synthetic"},
+                    }
+                )
+
+    # أضف طلبات السحب كأحداث معلوماتية إن لم يظهر لها أي سجل (توافق بيانات قديمة)
+    logged_withdrawal_ids = {str(e["label"]).split("#")[-1].split()[0] for e in events if "سحب #" in str(e.get("label", ""))}
+    for row in wd_rows:
+        wid = str(row["id"])
+        if wid in logged_withdrawal_ids:
+            continue
+        amount = int(row["amount_cents"] or 0)
+        status = row["status"]
+        if status == "requested":
+            label, signed, kind = "طلب سحب (قديم/بدون سجل)", -amount, "withdrawal_requested"
+        elif status == "paid":
+            label, signed, kind = "سحب مدفوع (قديم/بدون سجل)", -amount, "withdrawal_paid"
+        else:
+            label, signed, kind = "سحب مرفوض (قديم/بدون سجل)", 0, "withdrawal_rejected"
+        events.append(
+            {
+                "kind": kind,
+                "date": row["created_at"],
+                "amount_cents": signed,
+                "label": label,
+                "ref": wid,
+                "meta": {"status": status, "wallet_type": row["wallet_type"], "source": "withdrawals_table"},
+            }
+        )
+
+    events.sort(key=lambda item: (item.get("date") or "", str(item.get("ref") or "")))
+    running = 0
+    for item in events:
+        running += int(item["amount_cents"])
+        item["running_balance_cents"] = running
+    events.reverse()
+    return events[:limit]
 
 def set_balance(user_id: int, amount_cents: int, reason: str = "") -> dict | None:
     """يعيّن الرصيد على قيمة معيّنة (فرقه يُسجَّل)."""
@@ -1257,7 +1390,12 @@ def create_withdrawal(user_id: int, amount_cents: int, wallet_type: str, wallet_
             """,
             (user_id, amount_cents, wallet_type, wallet_address[:300], _now()),
         )
-        return int(cursor.lastrowid)
+        withdrawal_id = int(cursor.lastrowid)
+        connection.execute(
+            "INSERT INTO balance_logs (user_id, amount_cents, reason, created_at) VALUES (?,?,?,?)",
+            (user_id, -amount_cents, f"طلب سحب #{withdrawal_id} (حجز مؤقت)", _now()),
+        )
+        return withdrawal_id
 
 
 def list_withdrawals(user_id: int | None = None, limit: int = 100) -> list[dict]:
@@ -1290,7 +1428,7 @@ def withdrawal_totals_by_user() -> dict[int, dict]:
 
 
 def set_withdrawal_status(withdrawal_id: int, status: str) -> dict | None:
-    """يغيّر حالة طلب السحب ويعيد الصف بعد التحديث. الرصيد يعود فقط عند الرفض."""
+    """تغيير حالة طلب سحب وإعادة الخصم عند الرفض. يُنفّذ مرةً ما دام معلقاً."""
     with connect() as connection:
         row = connection.execute(
             "SELECT * FROM withdrawals WHERE id = ?", (withdrawal_id,)
@@ -1305,10 +1443,18 @@ def set_withdrawal_status(withdrawal_id: int, status: str) -> dict | None:
                 "UPDATE users SET balance_cents = balance_cents + ? WHERE telegram_id = ?",
                 (row["amount_cents"], row["user_id"]),
             )
+            connection.execute(
+                "INSERT INTO balance_logs (user_id, amount_cents, reason, created_at) VALUES (?,?,?,?)",
+                (row["user_id"], row["amount_cents"], f"إرجاع رصيد بسبب رفض السحب #{withdrawal_id}", _now()),
+            )
+        elif status == "paid":
+            connection.execute(
+                "INSERT INTO balance_logs (user_id, amount_cents, reason, created_at) VALUES (?,?,?,?)",
+                (row["user_id"], 0, f"تأكيد دفع السحب #{withdrawal_id}", _now()),
+            )
         updated = connection.execute(
             "SELECT * FROM withdrawals WHERE id = ?", (withdrawal_id,)
         ).fetchone()
     return dict(updated)
-
 
 init()

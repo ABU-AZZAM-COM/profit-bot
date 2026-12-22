@@ -11,7 +11,10 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
+from dashboard import app as dashboard_app
+
 BASE_DIR = Path(__file__).resolve().parent
+LOG_DIR = BASE_DIR / "logs"
 WORKER_SCRIPTS = {
     "bot_adapter": "bot_adapter.py",
     "pyrogram_client": "pyrogram_client.py",
@@ -21,9 +24,12 @@ WORKER_SCRIPTS = {
 WORKER_CHECK_INTERVAL = 5
 WORKER_RESTART_MIN_DELAY = 2
 WORKER_RESTART_MAX_DELAY = 30
+WORKER_STABLE_SECONDS = 60
 
 workers: dict[str, subprocess.Popen] = {}
 _restart_delays: dict[str, int] = {name: WORKER_RESTART_MIN_DELAY for name in WORKER_SCRIPTS}
+_started_at: dict[str, float] = {}
+_worker_logs: dict[str, object] = {}
 _shutdown = threading.Event()
 _monitor_thread: threading.Thread | None = None
 
@@ -64,12 +70,22 @@ def health() -> JSONResponse:
     return JSONResponse(payload, status_code=status_code)
 
 
+# لوحة التحكم تُخدم من نفس الخدمة وتُحمى بمصادقة ADMIN_TOKEN داخل dashboard.py.
+# تُسجَّل بعد /ping و/health حتى تبقى نقاط الفحص في المقدمة.
+app.mount("/", dashboard_app)
+
+
 def validate_environment() -> None:
     required = ("BOT_TOKEN", "API_ID", "API_HASH", "OWNER_IDS", "PYROGRAM_SESSION_STRING")
     missing = [name for name in required if not os.getenv(name, "").strip()]
     if missing:
         raise SystemExit(
             "Set the required Render environment variables: " + ", ".join(missing)
+        )
+    if not os.getenv("ADMIN_TOKEN", "").strip():
+        print(
+            "[render] WARNING: ADMIN_TOKEN is not set; dashboard will reject external requests.",
+            flush=True,
         )
     if not os.getenv("API_ID", "").strip().isdigit():
         raise SystemExit("API_ID must contain a numeric Telegram API ID.")
@@ -78,21 +94,54 @@ def validate_environment() -> None:
         raise SystemExit("OWNER_IDS must contain at least one numeric Telegram user ID.")
 
 
+def _log_path(name: str) -> Path:
+    return LOG_DIR / f"worker_{name}.log"
+
+
+def _worker_log_tail(name: str, limit: int = 12) -> list[str]:
+    """آخر أسطر سجل العامل، مع حجب أي سطر يحوي قيمة حساسة قبل طباعته."""
+    path = _log_path(name)
+    if not path.exists():
+        return []
+    sensitive = ("token", "api_hash", "session_string", "authorization", "password")
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    tail = [
+        line.strip()[:300]
+        for line in lines[-limit:]
+        if not any(word in line.lower() for word in sensitive)
+    ]
+    return tail
+
+
 def start_worker(name: str, script: str) -> None:
-    workers[name] = subprocess.Popen(
-        [sys.executable, "-u", str(BASE_DIR / script)],
-        cwd=BASE_DIR,
-    )
-    _restart_delays[name] = WORKER_RESTART_MIN_DELAY
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    log_file = open(_log_path(name), "a", encoding="utf-8")
+    try:
+        workers[name] = subprocess.Popen(
+            [sys.executable, "-u", str(BASE_DIR / script)],
+            cwd=BASE_DIR,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+        )
+    except Exception:
+        log_file.close()
+        raise
+    _worker_logs[name] = log_file
+    _started_at[name] = time.monotonic()
 
 
 def monitor_workers() -> None:
-    """يراقب العمال ويعيد تشغيل أي واحد توقف، مع تأخير متصاعد حتى 30 ثانية."""
+    """يراقب العمال ويعيد تشغيل أي واحد توقف، مع تأخير متصاعد حقيقي حتى 30 ثانية."""
     while not _shutdown.wait(WORKER_CHECK_INTERVAL):
         for name, script in WORKER_SCRIPTS.items():
             process = workers.get(name)
+            now = time.monotonic()
             if process is not None and process.poll() is None:
-                _restart_delays[name] = WORKER_RESTART_MIN_DELAY
+                if now - _started_at.get(name, now) >= WORKER_STABLE_SECONDS:
+                    _restart_delays[name] = WORKER_RESTART_MIN_DELAY
                 continue
             delay = _restart_delays[name]
             print(
@@ -100,13 +149,15 @@ def monitor_workers() -> None:
                 f"restart in {delay}s",
                 flush=True,
             )
+            for line in _worker_log_tail(name):
+                print(f"[render:{name}] {line}", flush=True)
             if _shutdown.wait(delay):
                 return
             try:
                 start_worker(name, script)
             except Exception as error:  # pragma: no cover - يعتمد على بيئة التشغيل
                 print(f"[render] failed to restart {name}: {error}", flush=True)
-                _restart_delays[name] = min(delay * 2, WORKER_RESTART_MAX_DELAY)
+            _restart_delays[name] = min(delay * 2, WORKER_RESTART_MAX_DELAY)
 
 
 def stop_workers(processes: dict[str, subprocess.Popen]) -> None:
@@ -120,6 +171,13 @@ def stop_workers(processes: dict[str, subprocess.Popen]) -> None:
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
+
+    for log_file in _worker_logs.values():
+        try:
+            log_file.close()
+        except OSError:
+            pass
+    _worker_logs.clear()
 
 
 def main() -> None:

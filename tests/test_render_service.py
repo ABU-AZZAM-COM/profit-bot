@@ -52,4 +52,24 @@ def test_public_app_exposes_only_health_endpoint():
     response = client.get("/health")
     assert response.status_code == 200
     assert client.get("/docs").status_code == 404
-    assert client.get("/").status_code == 404
+    # اللوحة صارت مدمجة ومحمية بالمصادقة؛ المسار العام الجذر لم يعد 404.
+    assert client.get("/login").status_code == 200
+
+
+def test_ping_is_public_and_does_not_depend_on_workers():
+    render_service.workers = {
+        "bot_adapter": _process(False),
+        "pyrogram_client": _process(False),
+    }
+    response = client.get("/ping")
+    assert response.status_code == 200
+    assert response.json() == {"ok": True}
+
+
+def test_dashboard_api_requires_admin_token_when_configured(monkeypatch):
+    import dashboard
+
+    monkeypatch.setattr(dashboard, "ADMIN_TOKEN", "test-secret")
+    assert client.get("/api/stats").status_code == 401
+    ok = client.get("/api/stats", headers={"X-Admin-Token": "test-secret"})
+    assert ok.status_code == 200
