@@ -9,6 +9,7 @@ BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+BOT_USERNAME = os.getenv("BOT_USERNAME", "").strip().lstrip("@")
 API_ID = os.getenv("API_ID", "").strip()
 API_HASH = os.getenv("API_HASH", "").strip()
 PYROGRAM_SESSION_STRING = os.getenv("PYROGRAM_SESSION_STRING", "").strip()
@@ -74,6 +75,7 @@ PANEL_SLUG = os.getenv("PANEL_SLUG", "panel").strip().strip("/") or "panel"
 GITHUB_BACKUP_TOKEN = os.getenv("GITHUB_BACKUP_TOKEN", "").strip()
 GITHUB_BACKUP_REPO = os.getenv("GITHUB_BACKUP_REPO", "ABU-AZZAM-COM/profit-bot").strip()
 GITHUB_BACKUP_BRANCH = os.getenv("GITHUB_BACKUP_BRANCH", "db-backup").strip() or "db-backup"
+MEDIA_GITHUB_BRANCH = os.getenv("MEDIA_GITHUB_BRANCH", "media-store").strip() or "media-store"
 # النسخ الاحتياطية تُحفظ في GitHub افتراضياً. إرسالها إلى محادثة تيليجرام معطّل
 # افتراضياً لتجنّب إزعاج المالك؛ يُفعّل فقط بضبط BACKUP_CHAT_ID صراحةً.
 BACKUP_CHAT_ID = os.getenv("BACKUP_CHAT_ID", "").strip()

@@ -231,6 +231,11 @@ T: dict[str, dict[str, str]] = {
             "السبب: {reason}"
         ),
         "no_reason": "تعديل من الإدارة",
+        "referral_share_message": (
+            "🎁 رابط الدعوة الخاص بك:\n{link}\n\n"
+            "شارك الرابط مع أصدقائك؛ عند انضمامهم وإكمال التسجيل تحصل على {reward}$ لكل إحالة ناجحة."
+        ),
+        "referral_reward_notice": "🎉 انضم شخص عبر رابط الإحالة الخاص بك! أُضيف {amount}$ إلى رصيدك.",
         "withdraw_paid": "✅ تم دفع طلب السحب #{id} بمبلغ {amount}$ إلى محفظتك.",
         "withdraw_rejected": (
             "↩️ تم رفض طلب السحب #{id} وأُعيد مبلغ {amount}$ إلى رصيدك.\n"
@@ -471,6 +476,11 @@ T: dict[str, dict[str, str]] = {
             "Reason: {reason}"
         ),
         "no_reason": "Admin adjustment",
+        "referral_share_message": (
+            "🎁 Your referral link:\n{link}\n\n"
+            "Share it with friends; when they join and complete registration you earn {reward}$ for each successful referral."
+        ),
+        "referral_reward_notice": "🎉 Someone joined through your referral link! {amount}$ was added to your balance.",
         "withdraw_paid": "✅ Withdrawal #{id} of {amount}$ was paid to your wallet.",
         "withdraw_rejected": (
             "↩️ Withdrawal #{id} was rejected and {amount}$ was returned to your balance.\n"

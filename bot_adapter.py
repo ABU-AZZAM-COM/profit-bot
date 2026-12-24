@@ -35,6 +35,7 @@ from config import (
     REFERRALS_PER_REWARD,
 )
 from i18n import T, lang_of, points_text, tr
+import media_storage
 import scoring
 import store
 import ui
@@ -225,6 +226,10 @@ async def _capture_inbox_media(
         telegram_file = await context.bot.get_file(file_id)
         await telegram_file.download_to_drive(target)
         store.set_media_path(message_id, relative_path.replace("\\", "/"))
+        try:
+            await asyncio.to_thread(media_storage.backup_file, relative_path)
+        except Exception:
+            pass
     except Exception as exc:  # الصمت مطلوب: لا نزعج المستخدم بأخطاء الحفظ
         log.warning("تعذّر حفظ مرفق وارد في اللوحة: %s", type(exc).__name__)
 
@@ -744,11 +749,32 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     user = update.effective_user
     context.user_data["bot_chat_id"] = update.effective_chat.id
     referred_by = None
-    if context.args and context.args[0].lstrip("-").isdigit():
-        candidate = int(context.args[0])
-        if candidate != user.id and store.get_user(candidate):
-            referred_by = candidate
-    store.register_user(user.id, user.username, referred_by)
+    referral_code = None
+    referral_reward = None
+    if context.args:
+        raw_ref = str(context.args[0]).strip()
+        link = None
+        if raw_ref.startswith("ref_"):
+            link = store.get_referral_link_by_code(raw_ref[4:], active_only=True)
+        elif raw_ref.lstrip("-").isdigit():
+            link = None
+        if link:
+            candidate = int(link["user_id"])
+            if candidate != user.id and store.get_user(candidate):
+                referred_by = candidate
+                referral_code = link["code"]
+                referral_reward = int(link.get("reward_cents") or 0)
+        elif raw_ref.lstrip("-").isdigit():
+            candidate = int(raw_ref)
+            if candidate != user.id and store.get_user(candidate):
+                referred_by = candidate
+    store.register_user(
+        user.id,
+        user.username,
+        referred_by,
+        referral_link_code=referral_code,
+        referral_reward_cents=referral_reward,
+    )
     store.update_user_identity(user.id, user.username, getattr(user, "full_name", "") or "")
     current = store.get_user(user.id)
     lang = lang_of(current["language"] if current else None)
@@ -1069,10 +1095,15 @@ async def _send_caption_photo(update: Update, context: ContextTypes.DEFAULT_TYPE
         await return_to_menu(update, context)
         return MENU
     image = images[0]
+    local_photo = await asyncio.to_thread(media_storage.ensure_local, image["file_path"])
+    if local_photo is None:
+        set_notice(context, _text(update, "no_stock"))
+        await return_to_menu(update, context)
+        return MENU
     context.user_data["caption_stock_id"] = image["id"]
     # الصورة تصبح الشاشة الحالية: كل ما قبلها يُمسح.
     await clear_previous(update, context)
-    with open(image["file_path"], "rb") as photo:
+    with open(local_photo, "rb") as photo:
         sent = await context.bot.send_photo(
             chat_id=update.effective_chat.id,
             photo=photo,
@@ -1205,6 +1236,10 @@ async def on_photo_upload(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     suffix = Path(telegram_file.file_path or "").suffix or ".jpg"
     target = store.MEDIA_DIR / f"task_{user.id}_{photo.file_id}{suffix}"
     await telegram_file.download_to_drive(target)
+    try:
+        await asyncio.to_thread(media_storage.backup_file, target)
+    except Exception:
+        pass
 
     points = 0
     verdict = verification.Verdict(False, 0, ["تعذّر الفحص"])
@@ -1552,6 +1587,10 @@ async def _run_command(context: ContextTypes.DEFAULT_TYPE, command: dict) -> Non
         target = store.MEDIA_DIR / f"{message['id'][:8]}_{command['id']}{suffix}"
         await telegram_file.download_to_drive(target)
         store.set_media_path(message["id"], str(target))
+        try:
+            await asyncio.to_thread(media_storage.backup_file, target)
+        except Exception:
+            pass
     elif action == "forward":
         if not FORWARD_CHAT_ID:
             raise ValueError("FORWARD_CHAT_ID غير مضبوط في .env")

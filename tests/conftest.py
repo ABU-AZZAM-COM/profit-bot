@@ -23,6 +23,7 @@ _TABLES = (
     "chat_state",
     "admin_actions",
     "notifications",
+    "referral_links",
 )
 
 

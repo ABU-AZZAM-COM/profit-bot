@@ -112,6 +112,24 @@ def init() -> None:
         )
         connection.execute(
             """
+            CREATE TABLE IF NOT EXISTS referral_links (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                code TEXT NOT NULL UNIQUE,
+                user_id INTEGER NOT NULL,
+                reward_cents INTEGER NOT NULL DEFAULT 0,
+                active INTEGER NOT NULL DEFAULT 1,
+                uses INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                last_used_at TEXT
+            )
+            """
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_referral_links_user "
+            "ON referral_links(user_id, active)"
+        )
+        connection.execute(
+            """
             CREATE TABLE IF NOT EXISTS commands (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 message_id TEXT,
@@ -155,6 +173,8 @@ def init() -> None:
             ("last_seen_at", "TEXT"),
             ("blocked_bot", "INTEGER NOT NULL DEFAULT 0"),
             ("blocked_reason", "TEXT"),
+            ("referral_link_code", "TEXT"),
+            ("referral_reward_cents", "INTEGER"),
         ):
             if column not in columns:
                 connection.execute(f"ALTER TABLE users ADD COLUMN {column} {definition}")
@@ -904,17 +924,127 @@ def get_user(telegram_id: int) -> dict | None:
     return dict(row) if row else None
 
 
-def register_user(telegram_id: int, username: str | None = None, referred_by: int | None = None) -> None:
+def register_user(
+    telegram_id: int,
+    username: str | None = None,
+    referred_by: int | None = None,
+    referral_link_code: str | None = None,
+    referral_reward_cents: int | None = None,
+) -> None:
+    """يسجّل المستخدم؛ وإن أتى عبر رابط إحالة يحفظ المُحيل والمكافأة المتفق عليها مسبقاً."""
     with connect() as connection:
         cursor = connection.execute(
             """
-            INSERT OR IGNORE INTO users (telegram_id, username, referred_by, created_at)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO users
+            (telegram_id, username, referred_by, referral_link_code, referral_reward_cents, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(telegram_id) DO UPDATE SET
+                username = COALESCE(NULLIF(excluded.username, ''), users.username),
+                referred_by = COALESCE(users.referred_by, excluded.referred_by),
+                referral_link_code = COALESCE(users.referral_link_code, excluded.referral_link_code),
+                referral_reward_cents = COALESCE(users.referral_reward_cents, excluded.referral_reward_cents)
             """,
-            (telegram_id, username, referred_by, _now()),
+            (
+                telegram_id,
+                username,
+                referred_by,
+                (referral_link_code or None),
+                int(referral_reward_cents) if referral_reward_cents is not None else None,
+                _now(),
+            ),
         )
     if cursor.rowcount:
         _backup_hook("register_user")
+
+
+# ---- روابط الإحالة ---------------------------------------------------------
+
+
+def create_or_update_referral_link(
+    user_id: int, reward_cents: int, rotate: bool = False
+) -> dict | None:
+    """ينشئ رابط إحالة فريداً للمستخدم بمكافأة محدّدة لكل إحالة ناجحة.
+
+    إن كان له رابط نشط: يُحدَّث مبلغ المكافأة، أو عند `rotate=True` يُعطَّل
+    القديم ويُنشأ رمز جديد (الروابط القديمة تبقى محفوظة في تاريخ المستخدمين).
+    """
+    reward_cents = max(0, int(reward_cents))
+    with connect() as connection:
+        user = connection.execute(
+            "SELECT telegram_id FROM users WHERE telegram_id = ?", (int(user_id),)
+        ).fetchone()
+        if not user:
+            return None
+        active = connection.execute(
+            """
+            SELECT * FROM referral_links
+            WHERE user_id = ? AND active = 1 ORDER BY id DESC LIMIT 1
+            """,
+            (int(user_id),),
+        ).fetchone()
+        if active and not rotate:
+            connection.execute(
+                "UPDATE referral_links SET reward_cents = ? WHERE id = ?",
+                (reward_cents, active["id"]),
+            )
+            row = connection.execute(
+                "SELECT * FROM referral_links WHERE id = ?", (active["id"],)
+            ).fetchone()
+        else:
+            connection.execute(
+                "UPDATE referral_links SET active = 0 WHERE user_id = ? AND active = 1",
+                (int(user_id),),
+            )
+            code = uuid.uuid4().hex[:10]
+            connection.execute(
+                """
+                INSERT INTO referral_links (code, user_id, reward_cents, active, created_at)
+                VALUES (?, ?, ?, 1, ?)
+                """,
+                (code, int(user_id), reward_cents, _now()),
+            )
+            row = connection.execute(
+                "SELECT * FROM referral_links WHERE code = ?", (code,)
+            ).fetchone()
+    _backup_hook("referral_link")
+    return dict(row) if row else None
+
+
+def get_referral_link_by_code(code: str, active_only: bool = True) -> dict | None:
+    code = (code or "").strip()
+    if not code:
+        return None
+    clause = " AND active = 1" if active_only else ""
+    with connect() as connection:
+        row = connection.execute(
+            f"SELECT * FROM referral_links WHERE code = ?{clause}", (code,)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def get_active_referral_link(user_id: int) -> dict | None:
+    with connect() as connection:
+        row = connection.execute(
+            """
+            SELECT * FROM referral_links
+            WHERE user_id = ? AND active = 1 ORDER BY id DESC LIMIT 1
+            """,
+            (int(user_id),),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def active_referral_links_map() -> dict[int, dict]:
+    """كل الروابط النشطة مفهرسة بمعرّف المستخدم (استعلام واحد للوحة)."""
+    with connect() as connection:
+        rows = connection.execute(
+            """
+            SELECT * FROM referral_links r
+            WHERE r.active = 1
+              AND r.id = (SELECT MAX(id) FROM referral_links WHERE user_id = r.user_id AND active = 1)
+            """
+        ).fetchall()
+    return {int(row["user_id"]): dict(row) for row in rows}
 
 
 def set_language(telegram_id: int, language: str) -> None:
@@ -1335,9 +1465,13 @@ def delete_access_code(code: str) -> bool:
 
 
 def complete_onboarding(telegram_id: int) -> None:
+    notices: list[tuple[int, str, int]] = []
     with connect() as connection:
         user = connection.execute(
-            "SELECT consent_at, referred_by FROM users WHERE telegram_id = ?",
+            """
+            SELECT consent_at, referred_by, referral_link_code, referral_reward_cents
+            FROM users WHERE telegram_id = ?
+            """,
             (telegram_id,),
         ).fetchone()
         if not user:
@@ -1347,7 +1481,6 @@ def complete_onboarding(telegram_id: int) -> None:
         connection.execute(
             "UPDATE users SET consent_at = ? WHERE telegram_id = ?", (_now(), telegram_id)
         )
-        _backup_hook("complete_onboarding")
         referred_by = user["referred_by"]
         if not referred_by:
             return
@@ -1356,24 +1489,82 @@ def complete_onboarding(telegram_id: int) -> None:
             (referred_by,),
         )
         inviter = connection.execute(
-            "SELECT referral_count, referral_rewards FROM users WHERE telegram_id = ?",
+            "SELECT referral_count, referral_rewards, language FROM users WHERE telegram_id = ?",
             (referred_by,),
         ).fetchone()
-        granted = inviter["referral_rewards"]
-        while inviter["referral_count"] >= (granted + 1) * REFERRALS_PER_REWARD:
-            granted += 1
+        if not inviter:
+            return
+        link_code = user["referral_link_code"]
+        link_reward = user["referral_reward_cents"]
+        if link_code and link_reward is not None:
+            # إحالة عبر رابط من اللوحة: تُمنح المكافأة المحددة لكل إحالة مكتملة.
+            reward_cents = max(0, int(link_reward))
+            connection.execute(
+                "UPDATE referral_links SET uses = uses + 1, last_used_at = ? WHERE code = ?",
+                (_now(), link_code),
+            )
+            paid_count = int(inviter["referral_rewards"] or 0) + (1 if reward_cents > 0 else 0)
             connection.execute(
                 """
                 UPDATE users
                 SET referral_rewards = ?, balance_cents = balance_cents + ?
                 WHERE telegram_id = ?
                 """,
-                (granted, REFERRAL_REWARD_CENTS, referred_by),
+                (paid_count, reward_cents, referred_by),
             )
-            inviter = connection.execute(
-                "SELECT referral_count, referral_rewards FROM users WHERE telegram_id = ?",
-                (referred_by,),
-            ).fetchone()
+            if reward_cents > 0:
+                connection.execute(
+                    "INSERT INTO balance_logs (user_id, amount_cents, reason, created_at) VALUES (?,?,?,?)",
+                    (referred_by, reward_cents, f"مكافأة إحالة عبر الرابط {link_code}", _now()),
+                )
+                notices.append((int(referred_by), inviter["language"] or "ar", reward_cents))
+        else:
+            # روابط الإحالة القديمة (بالمعرّف الرقمي): مكافأة عند بلوغ العدد المطلوب.
+            granted = int(inviter["referral_rewards"] or 0)
+            while inviter["referral_count"] >= (granted + 1) * REFERRALS_PER_REWARD:
+                granted += 1
+                connection.execute(
+                    """
+                    UPDATE users
+                    SET referral_rewards = ?, balance_cents = balance_cents + ?
+                    WHERE telegram_id = ?
+                    """,
+                    (granted, REFERRAL_REWARD_CENTS, referred_by),
+                )
+                connection.execute(
+                    "INSERT INTO balance_logs (user_id, amount_cents, reason, created_at) VALUES (?,?,?,?)",
+                    (
+                        referred_by,
+                        REFERRAL_REWARD_CENTS,
+                        f"مكافأة إحالة ({granted} — {REFERRALS_PER_REWARD} إحالات)",
+                        _now(),
+                    ),
+                )
+                notices.append((int(referred_by), inviter["language"] or "ar", REFERRAL_REWARD_CENTS))
+                inviter = connection.execute(
+                    "SELECT referral_count, referral_rewards, language FROM users WHERE telegram_id = ?",
+                    (referred_by,),
+                ).fetchone()
+                if not inviter:
+                    break
+    for inviter_id, language, amount_cents in notices:
+        try:
+            from i18n import T, lang_of
+
+            text = T[lang_of(language)]["referral_reward_notice"].format(
+                amount=f"{amount_cents / 100:.2f}"
+            )
+            notification_id = create_notification(inviter_id, "referral", text)
+            command_id = add_command(
+                None,
+                "bot",
+                "notify",
+                {"user_id": inviter_id, "text": text, "notification_id": notification_id},
+            )
+            link_notification_command(notification_id, command_id)
+        except Exception:
+            pass
+    _backup_hook("complete_onboarding")
 
 
 def add_balance(telegram_id: int, amount_cents: int) -> None:

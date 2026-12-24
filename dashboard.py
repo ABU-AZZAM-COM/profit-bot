@@ -11,19 +11,22 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile, Depends, Request
-from fastapi.responses import HTMLResponse, StreamingResponse, RedirectResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse, RedirectResponse, JSONResponse
 
 import db_persistence
+import media_storage
 import store
 from config import (
     ADMIN_TOKEN,
     BOT_TOKEN,
+    BOT_USERNAME,
     DAILY_MIN_IMAGES,
     DAILY_PENALTY_PERCENT,
     DASHBOARD_PORT,
     PANEL_SLUG,
     POINTS_PER_DOLLAR,
+    REFERRAL_REWARD_CENTS,
+    REFERRALS_PER_REWARD,
     WRONG_CATEGORY_PENALTY_CENTS,
 )
 
@@ -387,7 +390,7 @@ PAGE = r"""<!doctype html>
 
 <script>
 const $ = id => document.getElementById(id);
-const state = {tab:'tasks', status:'pending', category:'', query:'', selected:new Set(), chatUser:null, replyTo:null, chatSearch:'', catEditing:null, catDraft:null, categories:[]};
+const state = {tab:'tasks', status:'pending', category:'', query:'', selected:new Set(), chatUser:null, replyTo:null, chatSearch:'', catEditing:null, catDraft:null, categories:[], users:[], referralInfo:null};
 let WRONG_CATEGORY_REASON = 'ليست ضمن القسم المخصص';
 let WRONG_CATEGORY_PENALTY = 2000;
 let POINTS_PER_DOLLAR = 45;
@@ -713,8 +716,10 @@ async function wdStatus(id, status){
 
 /* ------------------------------------------------------------ المستخدمون */
 async function renderUsers(){
-  const users = await api('/api/users');
-  const signature = JSON.stringify(users.items.map(u=>[u.telegram_id,u.username,u.full_name,u.balance_cents,u.banned,u.blocked_bot,u.last_seen_at,u.referral_count]));
+  const [users] = await Promise.all([api('/api/users'), loadReferralInfo()]);
+  state.users = users.items || [];
+  const sigItems = users.items.map(u=>[u.telegram_id,u.username,u.full_name,u.balance_cents,u.banned,u.blocked_bot,u.last_seen_at,u.referral_count,u.referral_link?u.referral_link.code:'',u.referral_link?u.referral_link.reward_cents:0,u.referral_link?u.referral_link.uses:0]);
+  const signature = JSON.stringify([(state.referralInfo||{}).link_prefix||'', ...sigItems]);
   if(!changed('users', signature)) return;
   $('users').innerHTML = `<div class="toolbar">
       <span class="muted">إجمالي المستخدمين المسجّلين: <b>${users.items.length}</b></span>
@@ -733,6 +738,7 @@ async function renderUsers(){
         إحالات: ${u.referral_count} — طلبات سحب: ${u.withdrawal_requests||0}
         ${u.last_seen_at?'<br>آخر نشاط: '+esc(u.last_seen_at):''}
         ${u.created_at?' — مسجّل: '+esc(u.created_at):''}</div>
+      ${refBoxHtml(u, 'users')}
       <div class="row">
         <button class="act" onclick="openUser(${u.telegram_id})">تفاصيل</button>
         <button class="act ok" onclick="openChat(${u.telegram_id})">المحادثة</button>
@@ -741,6 +747,65 @@ async function renderUsers(){
       </div>
       <div id="detail-${u.telegram_id}"></div>
     </div>`).join('') + `</div>` : `<div class="empty">لا يوجد مستخدمون.</div>`);  if(state.user) await openUser(state.user, true);
+}
+async function loadReferralInfo(){
+  if(state.referralInfo && state.referralInfo.link_prefix) return state.referralInfo;
+  try{ state.referralInfo = await api('/api/referral-info'); }
+  catch(e){ state.referralInfo = state.referralInfo || {bot_username:'', link_prefix:'', default_reward_cents:100}; }
+  return state.referralInfo;
+}
+function refLinkFor(code){
+  const prefix = (state.referralInfo||{}).link_prefix || '';
+  if(!code || !prefix) return '';
+  return prefix + encodeURIComponent(code);
+}
+function refBoxHtml(u, prefix){
+  const info = state.referralInfo || {};
+  const link = u.referral_link || null;
+  const url = link ? refLinkFor(link.code) : '';
+  const rewardCents = link ? Number(link.reward_cents||0) : Number(info.default_reward_cents||100);
+  const reward = (rewardCents/100).toFixed(2);
+  const safePrefix = String(prefix).replace(/[^a-z0-9_-]/gi,'');
+  const safeCode = link ? String(link.code).replace(/[^a-z0-9]/gi,'') : '';
+  return `<div class="decide" style="margin-top:8px">
+    <div class="line1"><b>🔗 رابط الإحالة</b>
+      ${link?'<span class="badge ok">فعّال · '+Number(link.uses||0)+' استخدام</span>':'<span class="badge warn">لم يُولَّد بعد</span>'}
+      <span class="muted" style="font-size:12px">إحالات: ${Number(u.referral_count||0)}</span></div>
+    ${link?`<div class="meta" style="direction:ltr;text-align:left;word-break:break-all;margin:0"><code>${esc(url||'—')}</code></div>`:''}
+    <div class="line1">
+      <label class="muted" style="font-size:12px">مكافأة كل إحالة ($):</label>
+      <input id="refReward-${safePrefix}-${u.telegram_id}" type="number" min="0" step="0.01" value="${reward}" style="width:96px" title="كم يكسب هذا المستخدم عن كل إحالة مكتملة">
+      <button class="act" onclick="generateReferral(${u.telegram_id},'${safePrefix}',false)">${link?'تحديث المكافأة':'توليد الرابط'}</button>
+      ${link?`<button class="act ok" onclick="sendReferral(${u.telegram_id})">إرسال في المحادثة</button><button class="act ghost" onclick="copyReferral('${safeCode}')">نسخ</button><button class="act ghost" onclick="generateReferral(${u.telegram_id},'${safePrefix}',true)">رابط جديد</button>`:''}
+    </div>
+  </div>`;
+}
+async function generateReferral(id, prefix, rotate){
+  const input = document.getElementById('refReward-'+prefix+'-'+id);
+  const amount = parseFloat(input ? input.value : '0');
+  if(isNaN(amount) || amount < 0) return toast('أدخل مبلغ مكافأة صحيحاً (0 أو أكثر)','err');
+  if(amount > 10000) return toast('المكافأة كبيرة جداً (الحد 10000$)','err');
+  if(rotate && !confirm('توليد رابط إحالة جديد؟ الرابط القديم لن يعمل للمستخدمين الجدد.')) return;
+  try{
+    await api('/api/users/'+id+'/referral-link',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({reward_cents:Math.round(amount*100), rotate:!!rotate})});
+    toast(rotate ? 'تم توليد رابط إحالة جديد ✓' : 'تم حفظ رابط الإحالة ومكافأة كل إحالة ✓','ok');
+    lastRender.users = null; lastRender.chats = null; load();
+  }catch(e){}
+}
+async function sendReferral(id){
+  if(!confirm('إرسال رابط الإحالة إلى المستخدم '+id+' في محادثة البوت؟')) return;
+  try{
+    const r = await api('/api/users/'+id+'/referral-link/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({})});
+    toast('تمت جدولة إرسال رابط الإحالة في المحادثة ✓','ok');
+    lastRender.users = null; lastRender.chats = null; load();
+  }catch(e){}
+}
+function copyReferral(code){
+  const url = refLinkFor(code);
+  if(!url) return toast('الرابط غير متاح — أعد توليده','err');
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(url).then(()=>toast('تم نسخ رابط الإحالة ✓','ok')).catch(()=>prompt('انسخ رابط الإحالة:', url));
+  } else { prompt('انسخ رابط الإحالة:', url); }
 }
 async function syncUsers(btn){
   if(btn){ btn.disabled=true; btn.textContent='جارٍ المزامنة...'; }
@@ -1127,12 +1192,13 @@ function profileHtml(p){
 }
 let _chatReadInFlight = false;
 async function renderChats(){
+  await loadReferralInfo();
   const search = state.chatSearch ? '?q='+encodeURIComponent(state.chatSearch) : '';
   const data = await api('/api/conversations'+search);
   const selected = state.chatUser;
   let detail = null;
   if(selected) detail = await api('/api/conversations/'+selected);
-  const sig = JSON.stringify([search, selected, data.items.map(c=>[c.telegram_id,c.unread_count,c.last_in_at,c.last_out_at,c.failed_notifications,c.last_in_text,c.last_out_text,c.blocked_bot]), detail?detail.timeline.map(m=>[m.id,m.status,m.seen_at,m.error]):null]);
+  const sig = JSON.stringify([search, selected, (state.referralInfo||{}).link_prefix||'', data.items.map(c=>[c.telegram_id,c.unread_count,c.last_in_at,c.last_out_at,c.failed_notifications,c.last_in_text,c.last_out_text,c.blocked_bot]), detail?[detail.profile.referral_link?detail.profile.referral_link.code:'', detail.profile.referral_link?detail.profile.referral_link.reward_cents:0, detail.timeline.map(m=>[m.id,m.status,m.seen_at,m.error])]:null]);
   if(!changed('chats',sig)) return;
   if(selected && detail && detail.stats.unread_count>0 && !_chatReadInFlight){
     _chatReadInFlight=true;
@@ -1168,6 +1234,7 @@ async function renderChats(){
       +'<div class="row"><button class="act ghost" onclick="markChatRead('+p.telegram_id+')">تحديد كمقروء</button>'
       +'<button class="act ghost" onclick="openUser('+p.telegram_id+')">تفاصيل الملف</button></div></div>'
       +'<details class="profile-box" open><summary>كافة تفاصيل المستخدم</summary>'+profileHtml(p)+'</details>'
+      +refBoxHtml(p, 'chat')
       +'<div class="chat-timeline" id="chatTimeline">'+timeline+'</div>'
       +'<div class="chat-compose">'+quote
       +'<textarea id="replyText" rows="3" placeholder="اكتب رسالة للمستخدم عبر البوت... (يمكنك الرد على أي رسالة بضغط زر «رد على هذه الرسالة»)"></textarea>'
@@ -1282,11 +1349,14 @@ async function renderCommandCenter(){
           <div class="kv"><span>آخر نسخة</span><b>${backup.last_backup&&backup.last_backup.at?esc(backup.last_backup.at):'لم تُنشأ بعد'}</b></div>
           <div class="kv"><span>حالة آخر نسخة</span><b>${backup.last_backup&&backup.last_backup.ok?'✅ ناجحة':(backup.last_backup&&backup.last_backup.at?'⚠️ فشلت':'—')}</b></div>
           <div class="kv"><span>الصفوف المحفوظة</span><b>${esc(Object.entries(backup.row_counts||{}).map(([k,v])=>k+':'+v).join(' · '))}</b></div>
+          <div class="kv"><span>تخزين الصور الآمن</span><b>${backup.media&&backup.media.configured?'✅ مشفّر على GitHub ('+esc(backup.media.branch)+')':'غير مهيّأ'}</b></div>
+          <div class="kv"><span>ملفات رُفعت هذه الجلسة</span><b>${backup.media?(backup.media.uploaded_this_session||0):0}</b></div>
         </div>
         ${backup.last_backup&&backup.last_backup.error?'<div class="toast err" style="position:static;animation:none">'+esc(backup.last_backup.error)+'</div>':''}
         <div class="row" style="margin-top:10px">
           <button class="act" onclick="runBackup()">إنشاء نسخة الآن</button>
           <button class="act warn" onclick="restoreBackup()">استعادة الأحدث</button>
+          <button class="act ghost" onclick="syncMedia(this)">☁️ مزامنة الصور الآن</button>
         </div>
         <div class="meta" style="margin-top:8px">النسخ مشفّرة AES-GCM وتُحفظ تلقائياً كل ساعة وعند كل تعديل حساس، وتُستعاد تلقائياً عند بدء الخدمة.</div>
       </div>
@@ -1318,6 +1388,15 @@ async function restoreBackup(){
     toast(r.restored ? 'تمت الاستعادة من '+r.source : 'لم تُستعد: '+(r.reason||''), r.ok?'ok':'err');
     load();
   }catch(e){}
+}
+async function syncMedia(btn){
+  if(btn){ btn.disabled=true; btn.textContent='جارٍ رفع الصور...'; }
+  try{
+    const r = await api('/api/media/sync',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({})});
+    toast('مزامنة الصور: رُفع '+r.uploaded+' — فشل '+r.failed+' — تُخطّي '+r.skipped, r.failed?'err':'ok');
+    lastRender.commandCenter=null; load();
+  }catch(e){}
+  if(btn){ btn.disabled=false; btn.textContent='☁️ مزامنة الصور الآن'; }
 }
 async function doLogout(){
   try{ await fetch('/logout',{method:'POST'}); }catch(e){}
@@ -1421,6 +1500,7 @@ def backup_status() -> dict:
         for table in ("users", "tasks", "balance_logs", "withdrawals", "commands", "admin_actions"):
             counts[table] = connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
     data["row_counts"] = counts
+    data["media"] = media_storage.status()
     data["ok"] = bool(data["targets_configured"]) and data["last_backup"].get("ok", False)
     return data
 
@@ -1672,6 +1752,7 @@ def conversation_detail(telegram_id: int, limit: int = Query(300, ge=1, le=1000)
         "tasks_pending": summary.get("pending", 0),
         "withdrawal_requests": totals.get("requests", 0),
         "withdrawn_cents": totals.get("total_cents", 0),
+        "referral_link": store.get_active_referral_link(telegram_id),
     }
     return {"user": profile, "profile": profile, "stats": stats, "timeline": timeline}
 
@@ -1970,6 +2051,7 @@ def user_detail(telegram_id: int) -> dict:
         "tasks_pending": summary.get("pending", 0),
         "withdrawal_requests": totals.get("requests", 0),
         "withdrawn_cents": totals.get("total_cents", 0),
+        "referral_link": store.get_active_referral_link(telegram_id),
     }
     return {
         "user": user,
@@ -2098,6 +2180,10 @@ async def stock_upload(file: UploadFile = File(...), label: str = "") -> dict:
     name = f"{uuid.uuid4().hex}{suffix}"
     target = store.STOCK_DIR / name
     target.write_bytes(content)
+    try:
+        await asyncio.to_thread(media_storage.backup_file, target)
+    except Exception:
+        pass
     stock_id = store.add_stock(str(target), label)
     store.add_admin_action("رفع صورة مخزون", stock_id, label or "بدون وصف")
     return {"ok": True, "id": stock_id}
@@ -2136,12 +2222,146 @@ def stock_delete(stock_id: str) -> dict:
 @app.get("/api/users")
 def users() -> dict:
     totals = store.withdrawal_totals_by_user()
+    links = store.active_referral_links_map()
     items = store.list_users(limit=5000)
     for item in items:
         summary = totals.get(item["telegram_id"], {})
         item["withdrawal_requests"] = summary.get("requests", 0)
         item["withdrawn_cents"] = summary.get("total_cents", 0)
+        item["referral_link"] = links.get(int(item["telegram_id"]))
     return {"items": items}
+
+
+_bot_username_cache: str = ""
+
+
+def _get_bot_username() -> str:
+    """اسم مستخدم البوت لواجهة روابط الإحالة (يُفضّل الإعداد ثم getMe مرة واحدة)."""
+    global _bot_username_cache
+    if _bot_username_cache:
+        return _bot_username_cache
+    if BOT_USERNAME:
+        _bot_username_cache = BOT_USERNAME
+        return _bot_username_cache
+    if not BOT_TOKEN:
+        return ""
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/getMe"
+    try:
+        with urllib.request.urlopen(url, timeout=15) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except Exception:
+        return ""
+    username = str((data.get("result") or {}).get("username") or "") if data.get("ok") else ""
+    if username:
+        _bot_username_cache = username
+    return username
+
+
+def _referral_url(code: str) -> str:
+    username = _get_bot_username()
+    if not username or not code:
+        return ""
+    return f"https://t.me/{username}?start=ref_{code}"
+
+
+def _link_payload(link: dict | None, telegram_id: int) -> dict:
+    reward_cents = int(link["reward_cents"]) if link else int(REFERRAL_REWARD_CENTS)
+    user = store.get_user(telegram_id) or {}
+    return {
+        "link": _referral_url(link["code"]) if link else "",
+        "code": link["code"] if link else "",
+        "active": bool(link["active"]) if link else False,
+        "uses": int(link["uses"] or 0) if link else 0,
+        "reward_cents": reward_cents,
+        "reward_usd": f"{reward_cents / 100:.2f}",
+        "referral_count": int(user.get("referral_count") or 0),
+        "referral_rewards": int(user.get("referral_rewards") or 0),
+    }
+
+
+@app.get("/api/referral-info")
+def referral_info() -> dict:
+    username = _get_bot_username()
+    return {
+        "ok": True,
+        "bot_username": username,
+        "link_prefix": f"https://t.me/{username}?start=ref_" if username else "",
+        "default_reward_cents": int(REFERRAL_REWARD_CENTS),
+        "default_reward_usd": f"{REFERRAL_REWARD_CENTS / 100:.2f}",
+        "legacy_referrals_per_reward": REFERRALS_PER_REWARD,
+    }
+
+
+@app.get("/api/users/{telegram_id}/referral-link")
+def get_user_referral_link(telegram_id: int) -> dict:
+    if not store.get_user(telegram_id):
+        raise HTTPException(status_code=404, detail="المستخدم غير موجود")
+    link = store.get_active_referral_link(telegram_id)
+    return {"ok": True, **_link_payload(link, telegram_id)}
+
+
+@app.post("/api/users/{telegram_id}/referral-link")
+def save_user_referral_link(telegram_id: int, body: dict) -> dict:
+    """توليد/تحديث رابط إحالة للمستخدم بمكافأة يحدّدها المالك لكل إحالة."""
+    if not store.get_user(telegram_id):
+        raise HTTPException(status_code=404, detail="المستخدم غير موجود")
+    if not _get_bot_username():
+        raise HTTPException(status_code=503, detail="تعذّر معرفة اسم البوت من تيليجرام")
+    try:
+        reward_cents = int(body.get("reward_cents", REFERRAL_REWARD_CENTS))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="قيمة مكافأة الإحالة غير صالحة")
+    if reward_cents < 0 or reward_cents > 1_000_000:
+        raise HTTPException(status_code=400, detail="قيمة المكافأة يجب أن تكون بين 0 و 10000$")
+    rotate = bool(body.get("rotate"))
+    existing = store.get_active_referral_link(telegram_id)
+    link = store.create_or_update_referral_link(telegram_id, reward_cents, rotate=rotate)
+    if not link:
+        raise HTTPException(status_code=400, detail="تعذّر إنشاء رابط الإحالة")
+    url = _referral_url(link["code"])
+    if not url:
+        raise HTTPException(status_code=503, detail="تعذّر معرفة اسم البوت من تيليجرام")
+    action = "توليد رابط إحالة" if (not existing or rotate) else "تحديث مكافأة إحالة"
+    store.add_admin_action(
+        action,
+        str(telegram_id),
+        f"المكافأة {reward_cents / 100:.2f}$ لكل إحالة — الرمز {link['code']}",
+    )
+    return {"ok": True, **{**_link_payload(link, telegram_id), "link": url}}
+
+
+@app.post("/api/users/{telegram_id}/referral-link/send")
+def send_user_referral_link(telegram_id: int, body: dict | None = None) -> dict:
+    """إرسال رابط الإحالة للمستخدم في محادثة البوت مع رسالة جاهزة."""
+    user = store.get_user(telegram_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="المستخدم غير موجود")
+    link = store.get_active_referral_link(telegram_id)
+    if not link or not link.get("active"):
+        raise HTTPException(status_code=400, detail="ولّد رابط الإحالة أولاً قبل إرساله")
+    url = _referral_url(link["code"])
+    if not url:
+        raise HTTPException(status_code=503, detail="تعذّر معرفة اسم البوت من تيليجرام")
+    body = body or {}
+    custom = str(body.get("text", "")).strip()
+    if custom:
+        text = custom.replace("{link}", url)
+        if url not in text:
+            text = text + "\n" + url
+    else:
+        from i18n import T, lang_of
+
+        language = lang_of(user.get("language"))
+        text = T[language]["referral_share_message"].format(
+            link=url, reward=f"{int(link['reward_cents']) / 100:.2f}"
+        )
+    notification_id, _command_id = _queue_notify(telegram_id, text, kind="referral")
+    store.add_admin_action(
+        "إرسال رابط إحالة",
+        str(telegram_id),
+        f"المكافأة {int(link['reward_cents']) / 100:.2f}$ — {url}",
+    )
+    return {"ok": True, "notification_id": notification_id, "link": url, "text": text}
 
 
 def _fetch_telegram_identity(telegram_id: int) -> tuple[str, str] | None:
@@ -2382,7 +2602,39 @@ def withdrawal_status(withdrawal_id: int, status: str = "paid") -> dict:
     return {"ok": True, "notified": notified}
 
 
-app.mount("/media", StaticFiles(directory=str(store.MEDIA_DIR)), name="media")
+@app.get("/media/{file_path:path}")
+def serve_media(file_path: str):
+    """يخدم ملفات الوسائط محلياً، ويستعيدها من التخزين المشفّر إن كانت مفقودة."""
+    relative = media_storage.relative_path(file_path)
+    base = Path(store.MEDIA_DIR).resolve()
+    local = (base / relative).resolve()
+    try:
+        local.relative_to(base)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="الملف غير موجود")
+    if local.exists() and local.is_file():
+        return FileResponse(local)
+    if media_storage.restore_file(relative) and local.exists():
+        return FileResponse(local)
+    raise HTTPException(status_code=404, detail="الملف غير موجود")
+
+
+@app.get("/api/media/status")
+def media_status() -> dict:
+    return {"ok": True, **media_storage.status()}
+
+
+@app.post("/api/media/sync")
+def media_sync(body: dict | None = None) -> dict:
+    """مزامنة كل ملفات الوسائط المحلية إلى التخزين المشفّر الدائم."""
+    force = bool((body or {}).get("force"))
+    result = media_storage.sync_all(force=force)
+    store.add_admin_action(
+        "مزامنة الصور",
+        "all",
+        f"رُفع {result.get('uploaded', 0)} — فشل {result.get('failed', 0)} — تُخطّي {result.get('skipped', 0)}",
+    )
+    return {"ok": result.get("ok", False), **result}
 
 
 def main() -> None:

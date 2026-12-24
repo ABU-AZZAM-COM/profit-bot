@@ -18,6 +18,7 @@ from pathlib import Path
 from pyrogram import Client
 
 from config import API_HASH, API_ID, FORWARD_CHAT_ID, PYROGRAM_SESSION_STRING
+import media_storage
 import store
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -76,6 +77,10 @@ async def capture_message(_client, message) -> None:
             path = await _client.download_media(message, file_name=str(target))
             if path:
                 store.set_media_path(message_id, str(Path(path).resolve()))
+                try:
+                    await asyncio.to_thread(media_storage.backup_file, path)
+                except Exception:
+                    pass
         except Exception as error:
             log.warning("تعذّر تنزيل مرفق الرسالة %s: %s", message_id, error)
 
@@ -110,6 +115,10 @@ async def execute_command(personal, command: dict) -> None:
             if not path:
                 raise ValueError("لا يوجد مرفق قابل للتنزيل")
             store.set_media_path(message["id"], str(Path(path).resolve()))
+            try:
+                await asyncio.to_thread(media_storage.backup_file, path)
+            except Exception:
+                pass
             result = "تم حفظ المرفق"
 
         elif action == "forward":

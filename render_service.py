@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 import db_persistence
+import media_storage
 
 # الاستعادة قبل استيراد dashboard/store حتى لا ينشئ store.init() ملفاً فارغاً
 # يحجب استعادة أحدث نسخة مشفّرة من GitHub أو Telegram.
@@ -225,10 +226,27 @@ def stop_workers(processes: dict[str, subprocess.Popen]) -> None:
     _worker_logs.clear()
 
 
+def start_media_sync() -> None:
+    """يرفع ملفات الوسائط المحلية إلى التخزين المشفّر الدائم بدءاً من دقيقتين ثم كل 6 ساعات."""
+    def loop() -> None:
+        if _shutdown.wait(120):
+            return
+        while not _shutdown.is_set():
+            try:
+                media_storage.sync_all()
+            except Exception as error:  # pragma: no cover - تشخيصي
+                print(f"[media-sync] failed: {str(error)[:120]}", flush=True)
+            if _shutdown.wait(6 * 3600):
+                return
+
+    threading.Thread(target=loop, name="media-sync", daemon=True).start()
+
+
 def main() -> None:
     global _monitor_thread
     validate_environment()
     db_persistence.start_backup_scheduler()
+    start_media_sync()
     try:
         threading.Thread(
             target=start_workers_delayed, name="worker-starter", daemon=True
