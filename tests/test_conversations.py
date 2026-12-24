@@ -215,3 +215,37 @@ def test_application_registers_silent_capture_group():
     app = bot_adapter.build_application()
     assert -1 in app.handlers
     assert len(app.handlers[-1]) >= 2
+
+
+def test_user_identity_sync_and_users_endpoint(monkeypatch):
+    store.register_user(8301, None)
+    store.update_user_identity(8301, "ali_user", "Ali Hassan")
+    user = store.get_user(8301)
+    assert user["username"] == "ali_user"
+    assert user["full_name"] == "Ali Hassan"
+
+    store.register_user(8302, None)
+    monkeypatch.setattr(
+        dashboard,
+        "_fetch_telegram_identity",
+        lambda uid: ("synced_user", "Synced Name") if uid == 8302 else ("", ""),
+    )
+    response = client.post("/api/users/sync", json={})
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["ok"] is True
+    assert payload["checked"] == 1 and payload["updated"] == 1
+    synced = store.get_user(8302)
+    assert synced["username"] == "synced_user"
+    assert synced["full_name"] == "Synced Name"
+
+    items = client.get("/api/users").json()["items"]
+    row = next(item for item in items if item["telegram_id"] == 8302)
+    assert row["full_name"] == "Synced Name" and row["username"] == "synced_user"
+
+    csv_text = client.get("/api/export/users.csv").text
+    assert "full_name" in csv_text.splitlines()[0]
+    assert "Synced Name" in csv_text
+    page = client.get("/").text
+    assert "async function syncUsers(btn)" in page
+    assert "تحديث أسماء الحسابات من تيليجرام" in page

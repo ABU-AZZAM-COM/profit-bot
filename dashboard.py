@@ -5,6 +5,7 @@ import csv
 import hmac
 import io
 import json
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -16,6 +17,7 @@ import db_persistence
 import store
 from config import (
     ADMIN_TOKEN,
+    BOT_TOKEN,
     DAILY_MIN_IMAGES,
     DAILY_PENALTY_PERCENT,
     DASHBOARD_PORT,
@@ -707,16 +709,25 @@ async function wdStatus(id, status){
 /* ------------------------------------------------------------ المستخدمون */
 async function renderUsers(){
   const users = await api('/api/users');
-  const signature = JSON.stringify(users.items.map(u=>[u.telegram_id,u.balance_cents,u.banned,u.referral_count]));
+  const signature = JSON.stringify(users.items.map(u=>[u.telegram_id,u.username,u.full_name,u.balance_cents,u.banned,u.blocked_bot,u.last_seen_at,u.referral_count]));
   if(!changed('users', signature)) return;
-  $('users').innerHTML = users.items.length ? `<div class="grid">` + users.items.map(u=>`
+  $('users').innerHTML = `<div class="toolbar">
+      <span class="muted">إجمالي المستخدمين المسجّلين: <b>${users.items.length}</b></span>
+      <button class="act ghost" onclick="syncUsers(this)">تحديث أسماء الحسابات من تيليجرام</button>
+    </div>` + (users.items.length ? `<div class="grid">` + users.items.map(u=>`
     <div class="card">
-      <div class="meta"><code>${u.telegram_id}</code> @${esc(u.username||'—')} ${esc(u.language)}
+      <div class="meta"><b style="color:var(--text);font-size:14.5px">${esc(u.full_name||'—')}</b>
+        ${u.username?`<span class="badge info">@${esc(u.username)}</span>`:'<span class="badge">بلا اسم مستخدم</span>'}
+        <code>${esc(u.telegram_id)}</code> ${esc(u.language)}
         ${u.gender?`<span class="badge">${u.gender==='female'?'أنثى':'ذكر'}</span>`:''}
-        ${u.banned?'<span class="badge danger">محظور</span>':''}</div>
+        ${u.banned?'<span class="badge danger">محظور</span>':''}
+        ${u.blocked_bot?`<span class="badge warn" title="${esc(u.blocked_reason||'')}">تعذّر الوصول</span>`:''}
+        ${u.consent_at?'':'<span class="badge warn">لم يكمل التسجيل</span>'}</div>
       <div class="desc">الرصيد: <b>${(u.balance_cents/100).toFixed(2)}$</b> — المحفظة: ${esc(u.wallet_type||'—')}
         ${u.wallet_address?'<br>العنوان: <code>'+esc(u.wallet_address)+'</code>':''}<br>
-        إحالات: ${u.referral_count} — طلبات سحب: ${u.withdrawal_requests||0}</div>
+        إحالات: ${u.referral_count} — طلبات سحب: ${u.withdrawal_requests||0}
+        ${u.last_seen_at?'<br>آخر نشاط: '+esc(u.last_seen_at):''}
+        ${u.created_at?' — مسجّل: '+esc(u.created_at):''}</div>
       <div class="row">
         <button class="act" onclick="openUser(${u.telegram_id})">تفاصيل</button>
         <button class="act ok" onclick="openChat(${u.telegram_id})">المحادثة</button>
@@ -724,7 +735,16 @@ async function renderUsers(){
         <a class="act ghost" href="/api/users/${u.telegram_id}/ledger.csv" target="_blank">كشف CSV</a>
       </div>
       <div id="detail-${u.telegram_id}"></div>
-    </div>`).join('') + `</div>` : `<div class="empty">لا يوجد مستخدمون.</div>`;  if(state.user) await openUser(state.user, true);
+    </div>`).join('') + `</div>` : `<div class="empty">لا يوجد مستخدمون.</div>`);  if(state.user) await openUser(state.user, true);
+}
+async function syncUsers(btn){
+  if(btn){ btn.disabled=true; btn.textContent='جارٍ المزامنة...'; }
+  try{
+    const r = await api('/api/users/sync',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({})});
+    toast('تم فحص '+r.checked+' مستخدم — تحديث '+r.updated+' — فشل '+r.failed, r.updated?'ok':'');
+  }catch(e){}
+  if(btn){ btn.disabled=false; btn.textContent='تحديث أسماء الحسابات من تيليجرام'; }
+  lastRender.users=null; load();
 }
 async function openUser(id, keepScroll){
   state.user = id;
@@ -1385,8 +1405,11 @@ def export_users_csv():
         rows.append(
             {
                 "telegram_id": item["telegram_id"],
+                "full_name": item.get("full_name") or "",
                 "username": item.get("username") or "",
                 "language": item.get("language") or "",
+                "last_seen_at": item.get("last_seen_at") or "",
+                "blocked_bot": item.get("blocked_bot") or 0,
                 "wallet_type": item.get("wallet_type") or "",
                 "wallet_address": item.get("wallet_address") or "",
                 "balance_cents": item.get("balance_cents") or 0,
@@ -1403,8 +1426,11 @@ def export_users_csv():
         "users_export.csv",
         [
             "telegram_id",
+            "full_name",
             "username",
             "language",
+            "last_seen_at",
+            "blocked_bot",
             "wallet_type",
             "wallet_address",
             "balance_cents",
@@ -1966,12 +1992,58 @@ def stock_delete(stock_id: str) -> dict:
 @app.get("/api/users")
 def users() -> dict:
     totals = store.withdrawal_totals_by_user()
-    items = store.list_users(limit=200)
+    items = store.list_users(limit=5000)
     for item in items:
         summary = totals.get(item["telegram_id"], {})
         item["withdrawal_requests"] = summary.get("requests", 0)
         item["withdrawn_cents"] = summary.get("total_cents", 0)
     return {"items": items}
+
+
+def _fetch_telegram_identity(telegram_id: int) -> tuple[str, str] | None:
+    """يجلب (username، الاسم الظاهر) من Telegram Bot API لمستخدم سبق أن بدأ البوت."""
+    if not BOT_TOKEN:
+        return None
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/getChat?chat_id={int(telegram_id)}"
+    try:
+        with urllib.request.urlopen(url, timeout=15) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict) or not data.get("ok"):
+        return None
+    result = data.get("result") or {}
+    username = str(result.get("username") or "")
+    full_name = " ".join(
+        filter(None, [result.get("first_name") or "", result.get("last_name") or ""])
+    )
+    return username, full_name
+
+
+@app.post("/api/users/sync")
+def users_sync(body: dict | None = None) -> dict:
+    """مزامنة اسم الحساب واسم المستخدم لكل المستخدمين من تيليجرام."""
+    force = bool((body or {}).get("force"))
+    targets = (
+        store.list_users(limit=5000)
+        if force
+        else store.users_missing_identity(limit=500)
+    )
+    updated = failed = 0
+    for item in targets:
+        uid = int(item["telegram_id"])
+        identity = _fetch_telegram_identity(uid)
+        if identity is None:
+            failed += 1
+            continue
+        username, full_name = identity
+        if username or full_name:
+            store.update_user_identity(uid, username or None, full_name or None)
+            updated += 1
+        else:
+            failed += 1
+    store.add_admin_action("مزامنة بيانات المستخدمين", str(len(targets)), f"محدّث {updated} — فشل {failed}")
+    return {"ok": True, "checked": len(targets), "updated": updated, "failed": failed}
 
 
 @app.patch("/api/users/{telegram_id}")

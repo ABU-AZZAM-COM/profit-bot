@@ -705,6 +705,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         if candidate != user.id and store.get_user(candidate):
             referred_by = candidate
     store.register_user(user.id, user.username, referred_by)
+    store.update_user_identity(user.id, user.username, getattr(user, "full_name", "") or "")
     current = store.get_user(user.id)
     lang = lang_of(current["language"] if current else None)
     if current and current["banned"]:
@@ -1522,6 +1523,25 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     log.error("فشل معالجة تحديث: %s", context.error, exc_info=context.error)
 
 
+async def sync_user_identities(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """يجلب اسم واسم مستخدم الحساب من تيليجرام لكل مستخدم ناقص البيانات."""
+    for item in store.users_missing_identity(limit=300):
+        user_id = int(item["telegram_id"])
+        try:
+            chat = await context.bot.get_chat(user_id)
+        except Exception:
+            continue
+        username = getattr(chat, "username", None) or ""
+        full_name = " ".join(
+            filter(None, [getattr(chat, "first_name", ""), getattr(chat, "last_name", "")])
+        ) or getattr(chat, "full_name", "") or ""
+        if username or full_name:
+            try:
+                store.update_user_identity(user_id, username or None, full_name or None)
+            except Exception:
+                continue
+
+
 def build_application():
     request = HTTPXRequest(
         connect_timeout=CONNECT_TIMEOUT,
@@ -1642,6 +1662,7 @@ def build_application():
     application.add_error_handler(on_error)
     application.job_queue.run_repeating(process_commands, interval=2, first=1)
     application.job_queue.run_repeating(sweep_daily_penalties, interval=1800, first=120)
+    application.job_queue.run_repeating(sync_user_identities, interval=21600, first=45)
     return application
 
 

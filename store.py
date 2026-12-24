@@ -462,6 +462,37 @@ def add_incoming_message(
     return message_id, True
 
 
+def update_user_identity(
+    telegram_id: int, username: str | None = None, full_name: str | None = None
+) -> None:
+    """يحدّث اسم المستخدم والاسم الظاهر من تيليجرام دون مسح القيم الموجودة."""
+    with connect() as connection:
+        connection.execute(
+            """
+            UPDATE users
+            SET username = COALESCE(NULLIF(?, ''), username),
+                full_name = COALESCE(NULLIF(?, ''), full_name)
+            WHERE telegram_id = ?
+            """,
+            ((username or "")[:120], (full_name or "")[:180], int(telegram_id)),
+        )
+
+
+def users_missing_identity(limit: int = 500) -> list[dict]:
+    """المستخدمون الذين تنقصهم بيانات الاسم الظاهر أو اسم المستخدم."""
+    with connect() as connection:
+        rows = connection.execute(
+            """
+            SELECT telegram_id, username, full_name FROM users
+            WHERE COALESCE(username, '') = '' OR COALESCE(full_name, '') = ''
+            ORDER BY last_seen_at DESC, created_at DESC
+            LIMIT ?
+            """,
+            (int(limit),),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def touch_user_activity(
     telegram_id: int,
     username: str | None = None,
