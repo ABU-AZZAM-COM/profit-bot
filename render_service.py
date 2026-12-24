@@ -35,6 +35,7 @@ workers: dict[str, subprocess.Popen] = {}
 _restart_delays: dict[str, int] = {name: WORKER_RESTART_MIN_DELAY for name in WORKER_SCRIPTS}
 _started_at: dict[str, float] = {}
 _worker_logs: dict[str, object] = {}
+_disabled: dict[str, str] = {}
 _shutdown = threading.Event()
 _monitor_thread: threading.Thread | None = None
 
@@ -47,10 +48,14 @@ app = FastAPI(
 
 
 def worker_states(processes: dict[str, subprocess.Popen]) -> dict[str, str]:
-    return {
+    states = {
         name: "running" if process.poll() is None else "stopped"
         for name, process in processes.items()
     }
+    for name, reason in _disabled.items():
+        if states.get(name) != "running":
+            states[name] = reason
+    return states
 
 
 def health_state(processes: dict[str, subprocess.Popen]) -> tuple[dict, int]:
@@ -142,6 +147,8 @@ def monitor_workers() -> None:
     """يراقب العمال ويعيد تشغيل أي واحد توقف، مع تأخير متصاعد حقيقي حتى 30 ثانية."""
     while not _shutdown.wait(WORKER_CHECK_INTERVAL):
         for name, script in WORKER_SCRIPTS.items():
+            if name in _disabled:
+                continue
             process = workers.get(name)
             if process is None:
                 # لم يبدأ بعد حسب جدول WORKER_START_DELAYS.
@@ -151,12 +158,20 @@ def monitor_workers() -> None:
                 if now - _started_at.get(name, now) >= WORKER_STABLE_SECONDS:
                     _restart_delays[name] = WORKER_RESTART_MIN_DELAY
                 continue
+            tail = _worker_log_tail(name)
+            if name == "pyrogram_client" and any("AUTH_KEY_DUPLICATED" in line for line in tail):
+                _disabled[name] = "needs_new_session"
+                print(
+                    "[render] pyrogram_client disabled until a new Pyrogram session is configured (AUTH_KEY_DUPLICATED).",
+                    flush=True,
+                )
+                continue
             delay = _restart_delays[name]
             print(
                 f"[render] worker {name} stopped (exit={process.poll()}); restart in {delay}s",
                 flush=True,
             )
-            for line in _worker_log_tail(name):
+            for line in tail:
                 print(f"[render:{name}] {line}", flush=True)
             if _shutdown.wait(delay):
                 return
