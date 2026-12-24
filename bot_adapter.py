@@ -963,7 +963,9 @@ async def pick_gender(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
 async def _show_themes(update: Update, context: ContextTypes.DEFAULT_TYPE, gender: str) -> int:
     themes = store.list_themes(active_only=True, gender=gender)
     if not themes:
-        await render(update, context, ui.upload_screen(user_lang(update)))
+        set_notice(context, _text(update, "category_unavailable"))
+        await render(update, context, _menu_screen(update))
+        await ensure_quick_keyboard(update, context)
         return MENU
     await render(update, context, ui.theme_picker_screen(user_lang(update), themes))
     return MENU
@@ -976,6 +978,8 @@ async def pick_theme(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     categories = store.list_categories_by_theme(theme_key, active_only=True, gender=gender)
     if not categories:
         await update.callback_query.answer()
+        set_notice(context, _text(update, "category_unavailable"))
+        await return_to_menu(update, context)
         return MENU
     usage = {
         category["key"]: store.daily_category_usage(update.effective_user.id, category["key"])
@@ -1019,6 +1023,8 @@ async def pick_category(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     category = store.get_category(key)
     if not category or not category["active"]:
         await update.callback_query.answer()
+        set_notice(context, _text(update, "category_unavailable"))
+        await return_to_menu(update, context)
         return MENU
 
     limit = category["daily_limit"]
@@ -1181,6 +1187,10 @@ async def on_photo_upload(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
 
     category = store.get_category(category_key)
+    if not category or not category["active"]:
+        set_notice(context, _text(update, "category_unavailable"))
+        await return_to_menu(update, context)
+        return MENU
     limit = category["daily_limit"] if category else 0
     used = store.daily_category_usage(user.id, category_key)
     if limit and used >= limit:

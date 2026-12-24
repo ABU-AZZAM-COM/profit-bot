@@ -1025,8 +1025,11 @@ def get_gender(telegram_id: int) -> str | None:
 
 
 def seed_categories() -> None:
-    """يضبط التصنيفات الافتراضية (البنية فقط) دون المساس بتعديلات المالك."""
-    keys = {row[0] for row in DEFAULT_CATEGORIES}
+    """يضيف التصنيفات الافتراضية الناقصة فقط دون المساس بأي تعديل للمالك.
+
+    الأنواع المضافة من اللوحة تبقى محفوظة، وتعديلات الاسم/النقاط/القسم/الأيقونة/الجنس
+    للأنواع الافتراضية لا تُستبدل عند إعادة تشغيل الخدمة.
+    """
     with connect() as connection:
         for index, row in enumerate(DEFAULT_CATEGORIES):
             key, ar, en, icon, theme_key, theme_title, pmin, pmax, limit, gender = row
@@ -1039,28 +1042,9 @@ def seed_categories() -> None:
                 """,
                 (key, ar, en, icon, theme_title, theme_key, theme_title, pmin, pmax, limit, gender, index),
             )
-            # البنية (المجموعة والأيقونة والجنس) تُحدَّث دائماً، والنقاط والحد يبقى للمالك.
-            connection.execute(
-                """
-                UPDATE photo_categories
-                SET theme_key = ?, theme_title = ?, group_name = ?, icon = ?, gender = ?
-                WHERE key = ?
-                """,
-                (theme_key, theme_title, theme_title, icon, gender, key),
-            )
-        # ترحيل المهام من المفتاح القديم إلى الجديد.
+        # ترحيل المهام من المفتاح القديم إلى الجديد (آمن ومتكرر).
         connection.execute(
             "UPDATE tasks SET category = 'nature_view' WHERE category = 'nature'"
-        )
-        # تصنيفات قديمة لم تعد في القائمة (ولا مهام مرتبطة بها) تُحذف.
-        placeholders = ", ".join("?" for _ in keys)
-        connection.execute(
-            f"""
-            DELETE FROM photo_categories
-            WHERE key NOT IN ({placeholders})
-              AND key NOT IN (SELECT DISTINCT category FROM tasks WHERE category IS NOT NULL)
-            """,
-            tuple(keys),
         )
 
 
@@ -1097,6 +1081,8 @@ def upsert_category(
     active: bool = True,
     theme_key: str = "",
     theme_title: str = "",
+    gender: str = "any",
+    sort_order: int | None = None,
 ) -> dict | None:
     key = (key or "").strip().lower().replace(" ", "_")[:40]
     if not key or not label_ar.strip():
@@ -1105,14 +1091,22 @@ def upsert_category(
     points_max = max(points_min, int(points_max))
     theme_key = (theme_key or group_name or "general").strip()[:40]
     theme_title = (theme_title or group_name or theme_key).strip()[:50]
+    if gender not in ("any", "male", "female"):
+        gender = "any"
     with connect() as connection:
+        if sort_order is None:
+            existing = connection.execute(
+                "SELECT sort_order FROM photo_categories WHERE key = ?", (key,)
+            ).fetchone()
+            sort_value = int(existing["sort_order"]) if existing else 999
+        else:
+            sort_value = max(0, int(sort_order))
         connection.execute(
             """
             INSERT INTO photo_categories
             (key, label_ar, label_en, icon, group_name, theme_key, theme_title,
-             points_min, points_max, daily_limit, active, sort_order)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                    COALESCE((SELECT sort_order FROM photo_categories WHERE key = ?), 999))
+             points_min, points_max, daily_limit, active, gender, sort_order)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(key) DO UPDATE SET
                 label_ar = excluded.label_ar,
                 label_en = excluded.label_en,
@@ -1123,27 +1117,48 @@ def upsert_category(
                 points_min = excluded.points_min,
                 points_max = excluded.points_max,
                 daily_limit = excluded.daily_limit,
-                active = excluded.active
+                active = excluded.active,
+                gender = excluded.gender,
+                sort_order = excluded.sort_order
             """,
             (
                 key,
                 label_ar.strip()[:100],
                 (label_en or label_ar).strip()[:100],
                 (icon or "📸")[:4],
-                (group_name or "عام").strip()[:50],
+                (group_name or theme_title or "عام").strip()[:50],
                 theme_key,
                 theme_title,
                 points_min,
                 points_max,
                 max(0, int(daily_limit)),
                 int(bool(active)),
-                key,
+                gender,
+                sort_value,
             ),
+        )
+        # توحيد عنوان القسم الظاهر لكل الأنواع المرتبطة بالمفتاح نفسه.
+        connection.execute(
+            """
+            UPDATE photo_categories
+            SET theme_title = ?, group_name = ?
+            WHERE theme_key = ? AND key != ?
+            """,
+            (theme_title, theme_title, theme_key, key),
         )
         row = connection.execute(
             "SELECT * FROM photo_categories WHERE key = ?", (key,)
         ).fetchone()
     return dict(row) if row else None
+
+
+def category_task_count(key: str) -> int:
+    """عدد المهام المرتبطة بهذا النوع (لمنع حذف نوع له تاريخ مهام)."""
+    with connect() as connection:
+        row = connection.execute(
+            "SELECT COUNT(*) FROM tasks WHERE category = ?", (key,)
+        ).fetchone()
+    return int(row[0]) if row else 0
 
 
 def delete_stock(stock_id: str) -> bool:

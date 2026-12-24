@@ -5,6 +5,7 @@ import csv
 import hmac
 import io
 import json
+import re
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -317,6 +318,10 @@ PAGE = r"""<!doctype html>
   .chat-timeline{max-height:52vh;overflow:auto;padding:8px;border:1px solid var(--line);border-radius:10px;background:#0b1323;display:flex;flex-direction:column}
   .reply-quote{display:flex;justify-content:space-between;align-items:center;gap:8px;background:#111f3d;border:1px solid #1e3a8a;border-radius:9px;padding:6px 10px;font-size:12.5px}
   .chat-compose textarea{width:100%;margin-top:6px}
+  .cat-off{opacity:.66;border-style:dashed}
+  .cat-sec-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:16px 0 8px;padding:8px 12px;background:var(--panel2);border:1px solid var(--line);border-radius:10px}
+  input.locked,select.locked{opacity:.72;cursor:not-allowed}
+  .cat-form .form-grid label.field span{font-size:11.5px}
   @media (max-width:760px){
     .chat-layout{grid-template-columns:1fr}
     .chat-list{max-height:240px}
@@ -382,7 +387,7 @@ PAGE = r"""<!doctype html>
 
 <script>
 const $ = id => document.getElementById(id);
-const state = {tab:'tasks', status:'pending', category:'', query:'', selected:new Set(), chatUser:null, replyTo:null, chatSearch:''};
+const state = {tab:'tasks', status:'pending', category:'', query:'', selected:new Set(), chatUser:null, replyTo:null, chatSearch:'', catEditing:null, catDraft:null, categories:[]};
 let WRONG_CATEGORY_REASON = 'ليست ضمن القسم المخصص';
 let WRONG_CATEGORY_PENALTY = 2000;
 let POINTS_PER_DOLLAR = 45;
@@ -432,7 +437,7 @@ function points(points){ return `${points||0} نقطة`; }
 /* لا نعيد الرسم أثناء الكتابة حتى لا تُقطع نصوص الملاحظات */
 function isTyping(){
   const el = document.activeElement;
-  return el && (el.tagName==='INPUT' || el.tagName==='TEXTAREA');
+  return el && (el.tagName==='INPUT' || el.tagName==='TEXTAREA' || el.tagName==='SELECT');
 }
 
 async function load(){
@@ -858,51 +863,190 @@ async function deleteCode(code){
 }
 
 /* ------------------------------------------------------------ الأنواع */
-async function renderCategories(){
-  const cats = await api('/api/categories');
-  $('categories').innerHTML = `<div class="card">
-      <div class="meta">أنواع الصور ونقاطها — كل ${POINTS_PER_DOLLAR} نقطة = 1$. الحد اليومي 0 يعني بلا حد.</div>
-      <div class="form-grid">
-        <input id="catKey" placeholder="المفتاح (english_key)">
-        <input id="catLabel" placeholder="الاسم بالعربية">
-        <input id="catLabelEn" placeholder="الاسم بالإنجليزية">
-        <input id="catIcon" placeholder="أيقونة" value="📸">
-        <input id="catGroup" placeholder="المجموعة" value="عام">
-        <input id="catThemeKey" placeholder="مفتاح المجموعة (nature)">
-        <input id="catThemeTitle" placeholder="عنوان المجموعة (طبيعة ومناظر)">
-        <input id="catMin" type="number" value="1" min="0" placeholder="أقل نقاط">
-        <input id="catMax" type="number" value="1" min="0" placeholder="أعلى نقاط">
-        <input id="catLimit" type="number" value="0" min="0" placeholder="الحد اليومي (0 = بلا حد)">
-      </div>
-      <div class="row" style="margin-top:10px">
-        <button class="act" onclick="addCategory()">حفظ النوع</button>
-      </div>
-    </div>` +
-    (cats.items.length ? `<div class="grid">` + cats.items.map(c=>`<div class="card">
-      <div class="meta">${esc(c.icon)} <code>${esc(c.key)}</code> — ${esc(c.label_ar)} / ${esc(c.label_en)}</div>
-      <div class="desc">${c.points_min}${c.points_max!==c.points_min?'-'+c.points_max:''} نقطة ·
-        ${esc(c.group_name)} · يومي: ${c.daily_limit||'بلا حد'} · ${esc(c.gender||'any')}</div>
-      <div class="row">
-        <button class="act ${c.active?'warn':'ok'}" onclick="toggleCategory('${c.key}',${c.active?0:1})">${c.active?'تعطيل':'تفعيل'}</button>
-        <button class="act danger" onclick="deleteCategory('${c.key}')">حذف</button>
-      </div></div>`).join('') + `</div>` : `<div class="empty">لا توجد أنواع.</div>`);
+function categoryGenderLabel(g){ return g==='male'?'رجال فقط':(g==='female'?'نساء فقط':'للجميع'); }
+function categoryPointsText(c){
+  const pts = Number(c.points_min)===Number(c.points_max) ? String(c.points_min) : (c.points_min+'-'+c.points_max);
+  const dollars = (Number(c.points_max)/POINTS_PER_DOLLAR).toFixed(2);
+  return pts+' نقطة (حتى ≈ '+dollars+'$)';
 }
-async function addCategory(){
-  const body = {
-    key:$('catKey').value||'', label_ar:$('catLabel').value||'', label_en:$('catLabelEn').value||'',
-    icon:$('catIcon').value||'📸', group_name:$('catGroup').value||'عام',
-    theme_key:$('catThemeKey').value||'', theme_title:$('catThemeTitle').value||'',
-    points_min:parseInt($('catMin').value||'1',10), points_max:parseInt($('catMax').value||'1',10),
-    daily_limit:parseInt($('catLimit').value||'0',10)};
-  try{ await api('/api/categories',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify(body)}); toast('تم حفظ النوع','ok'); load(); }catch(e){}
+async function renderCategories(){
+  const res = await api('/api/categories');
+  state.categories = res.items || [];
+  const items = state.categories;
+  let editingKey = state.catEditing;
+  let draft = null;
+  if(editingKey){
+    const found = items.find(c=>c.key===editingKey);
+    if(found) draft = Object.assign({}, found);
+    else { state.catEditing = null; editingKey = null; }
+  } else if(state.catDraft){
+    draft = Object.assign({}, state.catDraft);
+  }
+  const isEdit = !!editingKey;
+  const f = draft || {key:'', label_ar:'', label_en:'', icon:'📸', theme_key:'', theme_title:'', group_name:'',
+    points_min:1, points_max:1, daily_limit:0, gender:'any', sort_order:999, active:1};
+  const themesMap = {};
+  items.forEach(c=>{
+    const k = c.theme_key || c.group_name || 'general';
+    if(!themesMap[k]) themesMap[k] = {key:k, title:c.theme_title || c.group_name || k, count:0};
+    themesMap[k].count++;
+  });
+  const themes = Object.values(themesMap).sort((a,b)=>String(a.title).localeCompare(String(b.title),'ar'));
+  const activeCount = items.filter(c=>c.active).length;
+  const disabledCount = items.length - activeCount;
+  const sorted = items.slice().sort((a,b)=>(Number(a.sort_order||0)-Number(b.sort_order||0)) || String(a.key).localeCompare(String(b.key)));
+  const groups = {};
+  sorted.forEach(c=>{
+    const k = c.theme_key || c.group_name || 'general';
+    (groups[k] = groups[k] || []).push(c);
+  });
+  const themeOptions = themes.map(t=>{
+    const selected = (f.theme_key===t.key) ? ' selected' : '';
+    return '<option value="'+esc(t.key)+'" data-title="'+esc(t.title)+'"'+selected+'>'+esc(t.title)+' ('+esc(t.key)+') — '+t.count+' نوع</option>';
+  }).join('');
+  const formHtml = '<div class="card cat-form" id="catForm">'
+    +'<div class="row" style="justify-content:space-between">'
+    +'<div><b style="font-size:15px">'+(isEdit?'✏️ تعديل النوع: '+esc(f.label_ar):'➕ إضافة نوع جديد')+'</b>'
+    +'<div class="meta" style="margin-top:4px">'+(isEdit?'المفتاح الداخلي ثابت عند التعديل لأنه مرتبط بالمهام السابقة.':'المفتاح الداخلي معرّف ثابت (حروف إنجليزية صغيرة وأرقام و _) ولا يتغير بعد الحفظ.')+'</div></div>'
+    +(isEdit||state.catDraft?'<button class="act ghost" onclick="resetCategoryForm()">نموذج فارغ</button>':'')
+    +'</div>'
+    +'<div class="form-grid">'
+    +'<label class="field"><span>المفتاح الداخلي *</span><input id="catKey" value="'+esc(f.key)+'" placeholder="example_key" '+(isEdit?'readonly class="locked"':'')+'></label>'
+    +'<label class="field"><span>الاسم بالعربية *</span><input id="catLabel" value="'+esc(f.label_ar)+'" placeholder="مثال: منظر طبيعي"></label>'
+    +'<label class="field"><span>الاسم بالإنجليزية</span><input id="catLabelEn" value="'+esc(f.label_en)+'" placeholder="Nature view"></label>'
+    +'<label class="field"><span>الأيقونة</span><input id="catIcon" value="'+esc(f.icon||'📸')+'" placeholder="📸"></label>'
+    +'<label class="field"><span>اختر قسماً موجوداً</span><select id="catThemePick" onchange="pickCategoryTheme(this.value)"><option value="">— اختر لتعبئة حقول القسم —</option>'+themeOptions+'</select></label>'
+    +'<label class="field"><span>مفتاح القسم *</span><input id="catThemeKey" value="'+esc(f.theme_key||'')+'" placeholder="nature"></label>'
+    +'<label class="field"><span>اسم القسم الظاهر *</span><input id="catThemeTitle" value="'+esc(f.theme_title||'')+'" placeholder="طبيعة ومناظر"></label>'
+    +'<label class="field"><span>أقل نقاط</span><input id="catMin" type="number" min="0" step="1" value="'+esc(f.points_min)+'"></label>'
+    +'<label class="field"><span>أعلى نقاط</span><input id="catMax" type="number" min="0" step="1" value="'+esc(f.points_max)+'"></label>'
+    +'<label class="field"><span>الحد اليومي (0 = بلا حد)</span><input id="catLimit" type="number" min="0" step="1" value="'+esc(f.daily_limit)+'"></label>'
+    +'<label class="field"><span>الفئة المستهدفة</span><select id="catGender">'
+      +'<option value="any"'+(f.gender==='any'||!f.gender?' selected':'')+'>للجميع</option>'
+      +'<option value="male"'+(f.gender==='male'?' selected':'')+'>رجال فقط</option>'
+      +'<option value="female"'+(f.gender==='female'?' selected':'')+'>نساء فقط</option>'
+    +'</select></label>'
+    +'<label class="field"><span>ترتيب العرض</span><input id="catSort" type="number" min="0" step="1" value="'+esc(f.sort_order==null?999:f.sort_order)+'"></label>'
+    +'<label class="field"><span>الحالة</span><select id="catActive">'
+      +'<option value="1"'+(f.active?' selected':'')+'>نشط — يظهر للمستخدمين</option>'
+      +'<option value="0"'+(!f.active?' selected':'')+'>معطّل — يُخفى ويعرض رسالة غير متوفر</option>'
+    +'</select></label>'
+    +'</div>'
+    +'<div class="row" style="margin-top:12px">'
+    +'<button class="act ok" onclick="saveCategory()">'+(isEdit?'حفظ التعديلات':'إضافة النوع')+'</button>'
+    +(isEdit?'<button class="act ghost" onclick="resetCategoryForm()">إلغاء التعديل</button>':'')
+    +'</div>'
+    +`<div class="meta" style="margin-top:10px">💡 عند تعطيل النوع يُخفى من القوائم، وإذا فتحه المستخدم من زر قديم تظهر له رسالة: «عذراً، هذا النوع غير متوفر حالياً.» — كل ${POINTS_PER_DOLLAR} نقطة = 1$.</div>`
+    +'</div>';
+  const cardsHtml = Object.keys(groups).map(themeKey=>{
+    const list = groups[themeKey];
+    const title = list[0].theme_title || list[0].group_name || themeKey;
+    const cards = list.map(c=>{
+      const badge = c.active ? '<span class="badge ok">نشط</span>' : '<span class="badge danger">معطّل</span>';
+      const pts = categoryPointsText(c);
+      const limit = c.daily_limit ? ('يومي: '+c.daily_limit) : 'يومي: بلا حد';
+      const tasks = c.task_count ? (' · مهام مرتبطة: '+c.task_count) : '';
+      const safeKey = String(c.key).replace(/\\/g,'\\\\').replace(/'/g,"\\'");
+      return '<div class="card '+(c.active?'':'cat-off')+'">'
+        +'<div class="meta">'+esc(c.icon||'📸')+' <b style="color:var(--text);font-size:14.5px">'+esc(c.label_ar)+'</b>'
+        +' <span class="muted">/ '+esc(c.label_en)+'</span> <code>'+esc(c.key)+'</code> '+badge+'</div>'
+        +'<div class="desc">'+esc(pts)+' · '+esc(categoryGenderLabel(c.gender))+' · '+esc(limit)+' · الترتيب: '+esc(c.sort_order==null?'—':c.sort_order)+esc(tasks)+'</div>'
+        +'<div class="row">'
+        +'<button class="act" onclick="editCategory(\''+safeKey+'\')">✏️ تعديل</button>'
+        +'<button class="act ghost" onclick="cloneCategory(\''+safeKey+'\')">📋 نسخ كنوع جديد</button>'
+        +'<button class="act '+(c.active?'warn':'ok')+'" onclick="toggleCategory(\''+safeKey+'\','+(c.active?0:1)+')">'+(c.active?'⏸️ تعطيل':'▶️ تفعيل')+'</button>'
+        +'<button class="act danger" onclick="deleteCategory(\''+safeKey+'\')">🗑️ حذف</button>'
+        +'</div></div>';
+    }).join('');
+    return '<div class="cat-section"><div class="cat-sec-head"><b>'+esc(title)+'</b> <code>'+esc(themeKey)+'</code> <span class="badge">'+list.length+' نوع</span></div><div class="grid">'+cards+'</div></div>';
+  }).join('');
+  $('categories').innerHTML = '<div class="card"><div class="row" style="justify-content:space-between">'
+    +'<div><b style="font-size:15px">إدارة أنواع الصور والأقسام</b>'
+    +'<div class="meta">إجمالي الأنواع: <b>'+items.length+'</b> · نشطة: <b>'+activeCount+'</b> · معطّلة: <b>'+disabledCount+'</b> · الأقسام: <b>'+themes.length+'</b></div></div>'
+    +'<button class="act ghost" onclick="resetCategoryForm()">➕ إضافة نوع جديد</button>'
+    +'</div></div>'
+    +formHtml
+    +(cardsHtml || '<div class="empty">لا توجد أنواع بعد. أضف أول نوع من النموذج أعلاه.</div>');
+}
+function pickCategoryTheme(key){
+  if(!key) return;
+  const cat = (state.categories||[]).find(c=>(c.theme_key||c.group_name||'general')===key);
+  if(!cat) return;
+  const keyEl = $('catThemeKey'); const titleEl = $('catThemeTitle');
+  if(keyEl) keyEl.value = key;
+  if(titleEl) titleEl.value = cat.theme_title || cat.group_name || key;
+}
+function resetCategoryForm(){
+  state.catEditing = null; state.catDraft = null;
+  lastRender.categories = null;
+  load().then(()=>{ const el=$('catForm'); if(el) el.scrollIntoView({behavior:'smooth',block:'start'}); });
+}
+function editCategory(key){
+  const cat = (state.categories||[]).find(c=>c.key===key);
+  if(!cat) return;
+  state.catEditing = key; state.catDraft = null; lastRender.categories = null;
+  load().then(()=>{ const el=$('catForm'); if(el) el.scrollIntoView({behavior:'smooth',block:'start'}); const first=$('catLabel'); if(first) first.focus(); });
+}
+function cloneCategory(key){
+  const cat = (state.categories||[]).find(c=>c.key===key);
+  if(!cat) return;
+  state.catEditing = null;
+  state.catDraft = Object.assign({}, cat, {key:'', label_ar:cat.label_ar+' (نسخة)', active:1, sort_order:999});
+  lastRender.categories = null;
+  load().then(()=>{ const el=$('catForm'); if(el) el.scrollIntoView({behavior:'smooth',block:'start'}); const first=$('catKey'); if(first) first.focus(); });
+}
+async function saveCategory(){
+  const isEdit = !!state.catEditing;
+  const key = isEdit ? state.catEditing : ($('catKey').value||'').trim().toLowerCase().replace(/\s+/g,'_');
+  const labelAr = ($('catLabel').value||'').trim();
+  const labelEn = ($('catLabelEn').value||'').trim();
+  const icon = ($('catIcon').value||'📸').trim() || '📸';
+  const themeKey = ($('catThemeKey').value||'').trim().toLowerCase().replace(/\s+/g,'_');
+  const themeTitle = ($('catThemeTitle').value||'').trim();
+  const min = parseInt($('catMin').value||'0',10);
+  const max = parseInt($('catMax').value||'0',10);
+  const limit = parseInt($('catLimit').value||'0',10);
+  const sort = parseInt($('catSort').value||'999',10);
+  const gender = $('catGender').value || 'any';
+  const active = ($('catActive').value||'1') === '1';
+  if(!key || !labelAr) return toast('المفتاح الداخلي والاسم بالعربية مطلوبان','err');
+  if(!/^[a-z0-9_]{2,40}$/.test(key)) return toast('المفتاح: حروف إنجليزية صغيرة وأرقام و _ فقط (2-40)','err');
+  if(!themeKey || !themeTitle) return toast('حدد القسم (المفتاح والاسم الظاهر) أولاً','err');
+  if(isNaN(min) || min<0 || isNaN(max) || max<0) return toast('أدخل نقاطاً صحيحة غير سالبة','err');
+  if(max<min) return toast('أعلى نقاط يجب أن يكون أكبر من أو يساوي أقل نقاط','err');
+  if(isNaN(limit) || limit<0) return toast('الحد اليومي غير صالح','err');
+  if(isNaN(sort) || sort<0) return toast('ترتيب العرض غير صالح','err');
+  const body = {key, label_ar:labelAr, label_en:labelEn || labelAr, icon, group_name:themeTitle,
+    theme_key:themeKey, theme_title:themeTitle, points_min:min, points_max:max, daily_limit:limit,
+    gender, sort_order:sort, active, create_only:!isEdit};
+  try{
+    await api('/api/categories',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    toast(isEdit ? 'تم حفظ تعديلات النوع ✓' : 'تمت إضافة النوع ✓','ok');
+    state.catEditing = null; state.catDraft = null; lastRender.categories = null;
+    load();
+  }catch(e){}
 }
 async function toggleCategory(key, active){
-  try{ await api(`/api/categories/${encodeURIComponent(key)}?active=${active}`,{method:'PATCH'}); load(); }catch(e){}
+  if(!active && !confirm('تعطيل النوع «'+key+'»؟ سيختفي عن المستخدمين وتظهر لهم رسالة أنه غير متوفر حالياً.')) return;
+  try{
+    await api(`/api/categories/${encodeURIComponent(key)}?active=${active}`,{method:'PATCH'});
+    toast(active ? 'تم تفعيل النوع ✓' : 'تم تعطيل النوع — سيظهر للمستخدم أنه غير متوفر حالياً','ok');
+    lastRender.categories = null; load();
+  }catch(e){}
 }
 async function deleteCategory(key){
-  if(!confirm('حذف النوع '+key+'؟')) return;
-  try{ await api(`/api/categories/${encodeURIComponent(key)}`,{method:'DELETE'}); toast('تم الحذف','ok'); load(); }catch(e){}
+  const cat = (state.categories||[]).find(c=>c.key===key);
+  if(cat && cat.task_count){
+    toast('لا يمكن حذف نوع مرتبط بـ '+cat.task_count+' مهمة — عطّله بدلاً من ذلك','err');
+    return;
+  }
+  if(!confirm('حذف النوع «'+key+'» نهائياً؟ (التعطيل أفضل إذا كان مستخدماً سابقاً)')) return;
+  try{
+    await api(`/api/categories/${encodeURIComponent(key)}`,{method:'DELETE'});
+    toast('تم حذف النوع','ok');
+    if(state.catEditing===key){ state.catEditing=null; state.catDraft=null; }
+    lastRender.categories = null; load();
+  }catch(e){}
 }
 
 /* ------------------------------------------------------------ مركز القيادة */
@@ -2098,15 +2242,26 @@ def codes_delete(code: str) -> dict:
 
 @app.get("/api/categories")
 def categories_list() -> dict:
-    return {"items": store.list_categories(active_only=False)}
+    items = store.list_categories(active_only=False)
+    for item in items:
+        item["task_count"] = store.category_task_count(item["key"])
+    return {"items": items}
 
 
 @app.post("/api/categories")
 def categories_save(body: dict) -> dict:
-    key = str(body.get("key", "")).strip()
+    key = str(body.get("key", "")).strip().lower().replace(" ", "_")
     label = str(body.get("label_ar", "")).strip()
     if not key or not label:
         raise HTTPException(status_code=400, detail="المفتاح والاسم بالعربية مطلوبان")
+    if not re.fullmatch(r"[a-z0-9_]{2,40}", key):
+        raise HTTPException(
+            status_code=400,
+            detail="المفتاح يجب أن يتكون من حروف إنجليزية صغيرة وأرقام وشرطة سفلية فقط (2-40 حرفاً)",
+        )
+    existing = store.get_category(key)
+    if body.get("create_only") and existing:
+        raise HTTPException(status_code=409, detail="هذا المفتاح مستخدم بالفعل لنوع آخر")
 
     def _int(name: str, default: int) -> int:
         try:
@@ -2114,22 +2269,51 @@ def categories_save(body: dict) -> dict:
         except (TypeError, ValueError):
             return default
 
+    points_min = _int("points_min", 1)
+    points_max = _int("points_max", 1)
+    daily_limit = _int("daily_limit", 0)
+    if points_min < 0 or points_max < 0:
+        raise HTTPException(status_code=400, detail="النقاط لا يمكن أن تكون سالبة")
+    if points_max < points_min:
+        raise HTTPException(status_code=400, detail="أعلى نقاط يجب أن يكون أكبر من أو يساوي أقل نقاط")
+    if daily_limit < 0:
+        raise HTTPException(status_code=400, detail="الحد اليومي لا يمكن أن يكون سالباً")
+    gender = str(body.get("gender", "any")).strip().lower()
+    if gender not in ("any", "male", "female"):
+        raise HTTPException(status_code=400, detail="الفئة المستهدفة غير صالحة")
+    sort_order = None
+    if body.get("sort_order") not in (None, ""):
+        sort_order = max(0, _int("sort_order", 999))
+    active_raw = body.get("active", True)
+    if isinstance(active_raw, str):
+        active = active_raw.strip().lower() not in ("0", "false", "no", "off")
+    else:
+        active = bool(active_raw)
+    theme_key = str(body.get("theme_key", "")).strip().lower().replace(" ", "_")
+    theme_title = str(body.get("theme_title", "")).strip()
+    group_name = str(body.get("group_name", "")).strip() or theme_title or "عام"
     item = store.upsert_category(
         key,
         label,
         str(body.get("label_en", "")),
         str(body.get("icon", "📸")),
-        str(body.get("group_name", "عام")),
-        _int("points_min", 1),
-        _int("points_max", 1),
-        _int("daily_limit", 0),
-        bool(body.get("active", True)),
-        str(body.get("theme_key", "")),
-        str(body.get("theme_title", "")),
+        group_name,
+        points_min,
+        points_max,
+        daily_limit,
+        active,
+        theme_key,
+        theme_title,
+        gender=gender,
+        sort_order=sort_order,
     )
     if not item:
         raise HTTPException(status_code=400, detail="تعذّر حفظ النوع")
-    store.add_admin_action("حفظ نوع صورة", key, f"{label} — {item['points_min']}-{item['points_max']} نقطة")
+    store.add_admin_action(
+        "تعديل نوع صورة" if existing else "إضافة نوع صورة",
+        key,
+        f"{label} — {item['points_min']}-{item['points_max']} نقطة — القسم {item.get('theme_title') or item.get('theme_key')}",
+    )
     return {"ok": True, "item": item}
 
 
@@ -2143,6 +2327,13 @@ def categories_toggle(key: str, active: int = 1) -> dict:
 
 @app.delete("/api/categories/{key}")
 def categories_delete(key: str) -> dict:
+    if not store.get_category(key):
+        raise HTTPException(status_code=404, detail="النوع غير موجود")
+    if store.category_task_count(key) > 0:
+        raise HTTPException(
+            status_code=409,
+            detail="لا يمكن حذف هذا النوع لوجود مهام مرتبطة به. عطّله بدلاً من ذلك.",
+        )
     if not store.delete_category(key):
         raise HTTPException(status_code=404, detail="النوع غير موجود")
     store.add_admin_action("حذف نوع", key)
