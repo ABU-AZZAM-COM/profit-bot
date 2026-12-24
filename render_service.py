@@ -68,7 +68,7 @@ def health_state(processes: dict[str, subprocess.Popen]) -> tuple[dict, int]:
     )
 
 
-@app.get("/ping")
+@app.api_route("/ping", methods=["GET", "HEAD"])
 def ping() -> JSONResponse:
     """نبضة خفيفة لإبقاء الخدمة مستيقظة؛ لا تفحص العمال حتى لا تفشل أثناء إعادة التشغيل."""
     return JSONResponse({"ok": True})
