@@ -104,8 +104,8 @@ def test_withdrawal_paid_and_rejected_notify_user():
 
 def test_panel_contains_balance_function_and_buttons():
     page = client.get("/").text
-    assert "async function setBalance(id, mode)" in page
-    assert "setBalance(${id},'add')" in page
-    assert "setBalance(${id},'subtract')" in page
+    assert "async function setBalance(id, mode, btn)" in page
+    assert "setBalance(${id},'add',this)" in page
+    assert "setBalance(${id},'subtract',this)" in page
     assert "async function notifyUser(id)" in page
     assert "async function sendBroadcast()" in page

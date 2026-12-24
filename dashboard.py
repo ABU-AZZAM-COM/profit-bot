@@ -734,10 +734,21 @@ async function renderUsers(){
   const sigItems = users.items.map(u=>[u.telegram_id,u.username,u.full_name,u.balance_cents,u.banned,u.blocked_bot,u.last_seen_at,u.referral_count,u.referral_link?u.referral_link.code:'',u.referral_link?u.referral_link.reward_cents:0,u.referral_link?u.referral_link.uses:0]);
   const signature = JSON.stringify([(state.referralInfo||{}).link_prefix||'', ...sigItems]);
   if(!changed('users', signature)) return;
+  const giftOptions = users.items.map(u=>`<option value="${u.telegram_id}">${esc(u.full_name||u.username||('مستخدم '+u.telegram_id))} — ${esc(u.telegram_id)} — ${(Number(u.balance_cents||0)/100).toFixed(2)}$</option>`).join('');
+  const giftCard = `<div class="card" style="border-color:#14532d">
+      <div style="font-weight:700;margin-bottom:6px">🎁 إضافة رصيد إضافي كهدية (فوق الرصيد الحالي)</div>
+      <div class="meta">تُضاف قيمة الهدية إلى الرصيد السابق ولا تستبدله، ويصل المستخدم إشعار فوري بقيمة الهدية ورصيده الجديد.</div>
+      <div class="row">
+        <select id="giftUser" style="min-width:220px;max-width:100%">${giftOptions || '<option value="">لا يوجد مستخدمون</option>'}</select>
+        <input id="giftAmount" type="number" min="0.01" step="0.01" placeholder="مثال: 1.00" style="width:130px" title="قيمة الهدية بالدولار">
+        <input id="giftNote" placeholder="ملاحظة اختيارية تظهر في إشعار الهدية" style="flex:1;min-width:180px;max-width:100%">
+        <button class="act ok" onclick="sendGift(null, this)" ${users.items.length?'':'disabled'}>🎁 إرسال الهدية</button>
+      </div>
+    </div>`;
   $('users').innerHTML = `<div class="toolbar">
       <span class="muted">إجمالي المستخدمين المسجّلين: <b>${users.items.length}</b></span>
       <button class="act ghost" onclick="syncUsers(this)">تحديث أسماء الحسابات من تيليجرام</button>
-    </div>` + (users.items.length ? `<div class="grid">` + users.items.map(u=>`
+    </div>` + giftCard + (users.items.length ? `<div class="grid">` + users.items.map(u=>`
     <div class="card">
       <div class="meta"><b style="color:var(--text);font-size:14.5px">${esc(u.full_name||'—')}</b>
         ${u.username?`<span class="badge info">@${esc(u.username)}</span>`:'<span class="badge">بلا اسم مستخدم</span>'}
@@ -849,12 +860,24 @@ async function openUser(id, keepScroll){
         — مقبولة ${detail.summary.accepted} | مرفوضة ${detail.summary.rejected} | معلّقة ${detail.summary.pending}
       </div>
       <div class="line1">
-        <input id="balAmount-${id}" type="number" step="0.01" value="${(u.balance_cents/100).toFixed(2)}" style="width:120px" title="المبلغ بالدولار">
+        <span class="muted" style="font-size:12.5px">المبلغ بالدولار (فقط المبلغ المطلوب إضافته أو خصمه، أو الرصيد الجديد عند التعيين):</span>
+      </div>
+      <div class="line1">
+        <input id="balAmount-${id}" type="number" min="0" step="0.01" placeholder="مثال: 1.00" style="width:120px" title="المبلغ بالدولار">
         <input id="balReason-${id}" placeholder="السبب (مطلوب للخصم / الإضافة)" style="flex:1;min-width:180px">
-        <button class="act ok" onclick="setBalance(${id},'set')">تعيين</button>
-        <button class="act" onclick="setBalance(${id},'add')">إضافة</button>
-        <button class="act warn" onclick="setBalance(${id},'subtract')">خصم</button>
-        <button class="act danger" onclick="setBalance(${id},'clear')">تصفير الرصيد</button>
+        <button class="act ok" onclick="setBalance(${id},'set',this)">تعيين</button>
+        <button class="act" onclick="setBalance(${id},'add',this)">إضافة</button>
+        <button class="act warn" onclick="setBalance(${id},'subtract',this)">خصم</button>
+        <button class="act danger" onclick="setBalance(${id},'clear',this)">تصفير الرصيد</button>
+      </div>
+      <div class="decide" style="margin-top:10px">
+        <div class="line1"><b>🎁 هدية رصيد إضافية</b>
+          <span class="muted" style="font-size:12.5px">تُضاف فوق الرصيد الحالي (${(u.balance_cents/100).toFixed(2)}$) ولا تستبدله.</span></div>
+        <div class="line1">
+          <input id="giftAmount-${id}" type="number" min="0.01" step="0.01" placeholder="مثال: 1.00" style="width:120px" title="قيمة الهدية بالدولار">
+          <input id="giftNote-${id}" placeholder="ملاحظة اختيارية تظهر للمستخدم في الإشعار" style="flex:1;min-width:180px">
+          <button class="act ok" onclick="sendGift(${id}, this)">🎁 إضافة كهدية</button>
+        </div>
       </div>
       <div class="line1" style="margin-top:8px">
         <a class="act ghost" href="/api/users/${id}/ledger.csv" target="_blank">تنزيل كشف الحساب CSV</a>
@@ -872,26 +895,77 @@ async function openUser(id, keepScroll){
       </div>
     </div>`;
 }
-async function setBalance(id, mode){
+let _balanceBusy = false;
+function currentBalanceCents(id){
+  const u = (state.users||[]).find(x=>Number(x.telegram_id)===Number(id));
+  return u ? Number(u.balance_cents||0) : 0;
+}
+async function setBalance(id, mode, btn){
+  if(_balanceBusy) return;
   const amountInput = document.getElementById('balAmount-'+id);
   const reasonInput = document.getElementById('balReason-'+id);
   const reason = (reasonInput ? reasonInput.value : '').trim();
-  if(mode === 'clear'){
-    if(!confirm('تصفير رصيد المستخدم بالكامل؟')) return;
-  } else {
-    const amount = parseFloat(amountInput ? amountInput.value : '0');
-    if(isNaN(amount) || amount <= 0) return toast('أدخل مبلغاً صحيحاً أكبر من صفر','err');
-    if(!reason) return toast('اكتب سبب العملية أولاً','err');
-  }
   const payload = {mode, reason};
-  if(mode !== 'clear'){
-    payload.amount = Math.round(parseFloat(amountInput.value) * 100);
+  const current = currentBalanceCents(id);
+  if(mode === 'clear'){
+    if(!confirm('تصفير رصيد المستخدم بالكامل (الرصيد الحالي '+((current/100).toFixed(2))+'$)؟')) return;
+  } else {
+    const raw = amountInput ? amountInput.value.trim() : '';
+    if(!raw) return toast('أدخل المبلغ بالدولار في الحقل الفارغ (مثال: 1.00)','err');
+    const amount = parseFloat(raw);
+    if(isNaN(amount) || amount <= 0) return toast('أدخل مبلغاً صحيحاً أكبر من صفر بالدولار (مثال: 1.00)','err');
+    if(!reason) return toast('اكتب سبب العملية أولاً','err');
+    const cents = Math.round(amount * 100);
+    let message;
+    if(mode === 'add'){
+      message = 'إضافة '+amount.toFixed(2)+'$ فوق الرصيد الحالي '+(current/100).toFixed(2)+'$ ليصبح '+((current+cents)/100).toFixed(2)+'$؟';
+    } else if(mode === 'subtract'){
+      message = 'خصم '+amount.toFixed(2)+'$ من الرصيد الحالي '+(current/100).toFixed(2)+'$ ليصبح '+((current-cents)/100).toFixed(2)+'$؟';
+    } else {
+      message = 'تعيين الرصيد على '+amount.toFixed(2)+'$ بدلاً من '+(current/100).toFixed(2)+'$؟';
+    }
+    if(!confirm(message)) return;
+    payload.amount = cents;
   }
+  _balanceBusy = true;
+  if(btn) btn.disabled = true;
   try{
     const r = await api('/api/users/'+id+'/balance',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
     toast(r.notified ? 'تم تعديل الرصيد وإرسال إشعار للمستخدم ✓' : 'تم تعديل الرصيد', 'ok');
-    load();
+    lastRender.users = null; load();
   }catch(e){}
+  finally{ _balanceBusy = false; if(btn) btn.disabled = false; }
+}
+let _giftBusy = false;
+async function sendGift(id, btn){
+  if(_giftBusy) return;
+  let uid = id;
+  let amountInput = id ? document.getElementById('giftAmount-'+id) : document.getElementById('giftAmount');
+  let noteInput = id ? document.getElementById('giftNote-'+id) : document.getElementById('giftNote');
+  if(!uid){
+    const sel = document.getElementById('giftUser');
+    uid = sel ? parseInt(sel.value,10) : 0;
+  }
+  if(!uid) return toast('اختر المستخدم أولاً','err');
+  const raw = amountInput ? amountInput.value.trim() : '';
+  if(!raw) return toast('أدخل قيمة الهدية بالدولار (مثال: 1.00)','err');
+  const amount = parseFloat(raw);
+  if(isNaN(amount) || amount <= 0) return toast('أدخل مبلغ هدية صحيحاً أكبر من صفر','err');
+  if(amount > 10000) return toast('قيمة الهدية كبيرة جداً (الحد 10000$)','err');
+  const note = (noteInput ? noteInput.value : '').trim();
+  const cents = Math.round(amount * 100);
+  const current = currentBalanceCents(uid);
+  if(!confirm('إضافة '+amount.toFixed(2)+'$ كهدية فوق الرصيد الحالي '+(current/100).toFixed(2)+'$ ليصبح '+((current+cents)/100).toFixed(2)+'$؟')) return;
+  _giftBusy = true;
+  if(btn) btn.disabled = true;
+  try{
+    const r = await api('/api/users/'+uid+'/gift',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({amount_cents:cents, note})});
+    toast('🎁 تمت إضافة '+r.amount_usd+'$ كهدية — الرصيد الجديد '+r.balance_usd+'$ — وأُرسل إشعار للمستخدم ✓','ok');
+    if(amountInput) amountInput.value = '';
+    if(noteInput) noteInput.value = '';
+    lastRender.users = null; load();
+  }catch(e){}
+  finally{ _giftBusy = false; if(btn) btn.disabled = false; }
 }
 async function notifyUser(id){
   const text = prompt('اكتب نص الإشعار للمستخدم ' + id + ':');
@@ -1129,7 +1203,7 @@ async function deleteCategory(key){
 
 /* ------------------------------------------------------------ مركز القيادة */
 /* ------------------------------------------------------------ المحادثات */
-const KIND_LABELS = {text:'نص',photo:'صورة',video:'فيديو',document:'ملف',voice:'رسالة صوتية',audio:'صوت',sticker:'ملصق',animation:'صورة متحركة',video_note:'فيديو دائري',location:'موقع',contact:'جهة اتصال',poll:'استطلاع',button:'زر',other:'أخرى',reply:'رد مباشر',balance:'رصيد',withdrawal:'سحب',task:'مهمة',broadcast:'إشعار جماعي',direct:'إشعار',manual:'إشعار'};
+const KIND_LABELS = {text:'نص',photo:'صورة',video:'فيديو',document:'ملف',voice:'رسالة صوتية',audio:'صوت',sticker:'ملصق',animation:'صورة متحركة',video_note:'فيديو دائري',location:'موقع',contact:'جهة اتصال',poll:'استطلاع',button:'زر',other:'أخرى',reply:'رد مباشر',balance:'رصيد',withdrawal:'سحب',task:'مهمة',broadcast:'إشعار جماعي',direct:'إشعار',manual:'إشعار',referral:'إحالة',gift:'هدية'};
 function kindLabel(k){ return KIND_LABELS[k]||k||'—'; }
 function fmtTime(s){
   if(!s) return '';
@@ -2375,6 +2449,53 @@ def send_user_referral_link(telegram_id: int, body: dict | None = None) -> dict:
         f"المكافأة {int(link['reward_cents']) / 100:.2f}$ — {url}",
     )
     return {"ok": True, "notification_id": notification_id, "link": url, "text": text}
+
+
+@app.post("/api/users/{telegram_id}/gift")
+def grant_gift(telegram_id: int, body: dict) -> dict:
+    """إضافة مبلغ كهدية فوق الرصيد الحالي (لا يستبدله) مع إشعار المستخدم."""
+    user = store.get_user(telegram_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="المستخدم غير موجود")
+    try:
+        amount_cents = int(body.get("amount_cents", 0))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="مبلغ الهدية غير صالح")
+    if amount_cents <= 0:
+        raise HTTPException(status_code=400, detail="مبلغ الهدية يجب أن يكون أكبر من صفر")
+    if amount_cents > 1_000_000:
+        raise HTTPException(status_code=400, detail="مبلغ الهدية كبير جداً (الحد 10000$)")
+    note = str(body.get("note", "")).strip()[:300]
+    before = int(user["balance_cents"])
+    reason = "هدية من الإدارة" + (f" — {note}" if note else "")
+    updated = store.adjust_balance(telegram_id, amount_cents, reason)
+    if not updated:
+        raise HTTPException(status_code=404, detail="المستخدم غير موجود")
+    from i18n import T, lang_of
+
+    language = lang_of(updated.get("language"))
+    text = T[language]["gift_added"].format(
+        amount=f"{amount_cents / 100:.2f}",
+        balance=f"{updated['balance_cents'] / 100:.2f}",
+    )
+    if note:
+        text += "\n📝 " + note
+    notification_id, _command_id = _queue_notify(telegram_id, text, kind="gift")
+    store.add_admin_action(
+        "إضافة هدية رصيد",
+        str(telegram_id),
+        f"+{amount_cents / 100:.2f}$ — الرصيد {before / 100:.2f}$ ← {updated['balance_cents'] / 100:.2f}$ — {note or 'بدون ملاحظة'}",
+    )
+    return {
+        "ok": True,
+        "amount_cents": amount_cents,
+        "amount_usd": f"{amount_cents / 100:.2f}",
+        "balance_cents": updated["balance_cents"],
+        "balance_usd": f"{updated['balance_cents'] / 100:.2f}",
+        "previous_balance_cents": before,
+        "notification_id": notification_id,
+        "notified": True,
+    }
 
 
 def _fetch_telegram_identity(telegram_id: int) -> tuple[str, str] | None:

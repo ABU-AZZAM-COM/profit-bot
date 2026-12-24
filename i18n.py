@@ -236,6 +236,7 @@ T: dict[str, dict[str, str]] = {
             "شارك الرابط مع أصدقائك؛ عند انضمامهم وإكمال التسجيل تحصل على {reward}$ لكل إحالة ناجحة."
         ),
         "referral_reward_notice": "🎉 انضم شخص عبر رابط الإحالة الخاص بك! أُضيف {amount}$ إلى رصيدك.",
+        "gift_added": "🎁 مبروك! حصلت على هدية بقيمة {amount}$ من الإدارة.\nرصيدك الحالي: {balance}$.",
         "withdraw_paid": "✅ تم دفع طلب السحب #{id} بمبلغ {amount}$ إلى محفظتك.",
         "withdraw_rejected": (
             "↩️ تم رفض طلب السحب #{id} وأُعيد مبلغ {amount}$ إلى رصيدك.\n"
@@ -481,6 +482,7 @@ T: dict[str, dict[str, str]] = {
             "Share it with friends; when they join and complete registration you earn {reward}$ for each successful referral."
         ),
         "referral_reward_notice": "🎉 Someone joined through your referral link! {amount}$ was added to your balance.",
+        "gift_added": "🎁 Congratulations! You received a gift of {amount}$ from the admin.\nCurrent balance: {balance}$.",
         "withdraw_paid": "✅ Withdrawal #{id} of {amount}$ was paid to your wallet.",
         "withdraw_rejected": (
             "↩️ Withdrawal #{id} was rejected and {amount}$ was returned to your balance.\n"
