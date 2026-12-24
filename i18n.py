@@ -70,7 +70,7 @@ T: dict[str, dict[str, str]] = {
             "• تُستخدم صورك لتحسين نماذج الذكاء الاصطناعي، وتُحذف تلقائياً خلال يومين.\n"
             "• أرسل 3 صور على الأقل كل يوم؛ من لم يفعل ذلك يخصم منه 35% من أرباح صوره في ذلك اليوم.\n"
             "• أي صورة أو وصف يُرسَل خارج القسم المخصص له يخصم منه 20$ من رصيده.\n"
-            "• تُراجع الصور آلياً، وقد تُرفض؛ يمكنك طلب «إعادة المراجعة».\n"
+            "• يُفحص الجودة آلياً ثم تراجع الإدارة الصورة قبل احتساب نقاطها، وقد تُرفض؛ يمكنك طلب «إعادة المراجعة».\n"
             "• نرسل لك صورة لتكتب لها وصفاً فقط.\n"
             "• السحب متاح عند 5$ تقريباً.\n\n"
             "بالضغط على «موافق» أنت توافق على هذه الشروط."
@@ -100,7 +100,7 @@ T: dict[str, dict[str, str]] = {
         ),
         "help_title": "كيف تستخدم البوت",
         "help_body": (
-            "1) من «إرسال صورة» أرسل صورة وستتم مراجعتها آلياً قبل احتساب نقاطها.\n"
+            "1) من «إرسال صورة» أرسل صورة، وبعد الفحص والمراجعة تُضاف نقاطها إلى رصيدك.\n"
             "2) من «وصف صورة» سنرسل لك صورة من مخزوننا لتكتب لها وصفاً.\n"
             "3) «رصيدي» يعرض رصيدك ومهامك وإحالاتك.\n"
             "4) «سحب» لطلب سحب الرصيد (500 سنت = 5$).\n"
@@ -119,7 +119,7 @@ T: dict[str, dict[str, str]] = {
         "account_qr_failed": "تعذّر قراءة الكود. أرسل الكود نصياً (32 خانة).",
         # -- شاشات فرعية ------------------------------------------------------
         "upload_title": "إرسال صورة",
-        "upload_body": "أرسل الصورة الآن إلى بوت تليجرام، وستتم مراجعتها آلياً واحتساب نقاطها.",
+        "upload_body": "أرسل الصورة الآن إلى بوت تليجرام، وبعد فحص الجودة ومراجعة الإدارة تُحتسب نقاطها.",
         "caption_title": "وصف صورة",
         "caption_body": "اكتب وصفاً واضحاً للصورة المرسلة لك، وسيُضاف الوصف كمهمة.",
         "balance_title": "رصيدك",
@@ -156,9 +156,9 @@ T: dict[str, dict[str, str]] = {
             "اختر المجموعة التي تناسب صورتك — كل مجموعة تجمع أنواعاً متقاربة "
             "وكل نوع منها بنقاط مختلفة."
         ),
-        "verify_ok": "✅ تم التحقق آلياً من الصورة\n{points} — تُضاف إلى رصيدك ({money}$).",
-        "verify_pending": "🔎 تم الفحص الآلي للصورة (الجودة {score}/100{note}) وسيُحدَّد استحقاقها قريباً.",
-        "verify_duplicate": "🔎 تم الفحص الآلي: الصورة مكرّرة — سيُحدَّد استحقاقها قريباً.",
+        "verify_ok": "✅ اجتازت الصورة فحص الجودة\n{points} — تُضاف إلى رصيدك بعد قبول المراجعة ({money}$).",
+        "verify_pending": "🔎 تم فحص جودة الصورة ({score}/100{note}) وهي قيد مراجعة الإدارة لتأكيد النقاط.",
+        "verify_duplicate": "🔎 أظهر الفحص أن الصورة مكرّرة — ستراجعها الإدارة لتأكيد الاستحقاق.",
         "category_body": (
             "لكل نوع نقاط مختلفة — كل {per_dollar} نقطة تساوي 1$، "
             "والنقاط تعتمد على دقة الصورة وجودتها."
@@ -202,8 +202,8 @@ T: dict[str, dict[str, str]] = {
         "submitted": "تم إرسال المهمة للمراجعة.",
         "submitted_points": "📤 تم إرسال الصورة — {points} متوقعة ({money}$). ستُضاف لرصيدك بعد المراجعة.",
         "photo_received": (
-            "🧠 صورتك قيد المراجعة عبر الذكاء الاصطناعي فقط.\n"
-            "قد يتأخر الرد بسبب وصول ملايين الصور من حول العالم يومياً.\n"
+            "🔎 صورتك اجتازت الاستلام، وتخضع لفحص الجودة ثم مراجعة الإدارة.\n"
+            "ستُضاف النقاط إلى رصيدك فور قبولها، وتصلك رسالة بالنتيجة.\n"
             "شكراً لانتظارك."
         ),
         "daily_penalty_notice": (
@@ -230,6 +230,7 @@ T: dict[str, dict[str, str]] = {
         "no_wallet": "أكمل التسجيل واختر محفظة أولاً.",
         "no_stock": "لا توجد صور في المخزون بعد.",
         "banned": "حسابك موقوف.",
+        "need_access": "يلزم تفعيل حسابك بكود دخول صالح قبل استخدام البوت. أرسل /start للبدء.",
         "cancel": "أُلغي.",
         "stored": "حُفظت رسالتك في صندوق الوارد.",
         "invalid_number": "أدخل رقماً صحيحاً بالسنتات.",
@@ -296,7 +297,7 @@ T: dict[str, dict[str, str]] = {
             "• Your images are used to improve AI models and are deleted automatically within two days.\n"
             "• Send at least 3 photos every day; otherwise 35% of that day's earnings is deducted.\n"
             "• Sending a photo or description outside its category costs you $20 from your balance.\n"
-            "• Images are reviewed automatically and may be rejected; "
+            "• Images pass an automated quality check and are then reviewed by the admin; "
             "you can request a 'Recheck'.\n"
             "• We send you an image and you only write a description.\n"
             "• Withdrawal is available around $5.\n\n"
@@ -327,7 +328,7 @@ T: dict[str, dict[str, str]] = {
         ),
         "help_title": "How to use the bot",
         "help_body": (
-            "1) 'Upload photo' sends a photo that is reviewed automatically before its points are counted.\n"
+            "1) 'Upload photo' sends a photo; after the quality check and admin review, its points are added.\n"
             "2) 'Describe photo' sends you a stock photo to write a description for.\n"
             "3) 'Balance' shows your balance, tasks and referrals.\n"
             "4) 'Withdraw' requests a payout (500 cents = $5).\n"
@@ -346,7 +347,7 @@ T: dict[str, dict[str, str]] = {
         "account_qr_failed": "I could not read the code. Send it as text (32 characters).",
         # -- Sub screens -------------------------------------------------------
         "upload_title": "Upload a photo",
-        "upload_body": "Send the photo to the Telegram bot now; it is reviewed automatically and earns you points.",
+        "upload_body": "Send the photo to the Telegram bot now; after the quality check and admin review, you earn points.",
         "caption_title": "Describe a photo",
         "caption_body": "Write a clear description for the photo you were sent; it becomes a task.",
         "balance_title": "Your balance",
@@ -383,9 +384,9 @@ T: dict[str, dict[str, str]] = {
             "Pick the group that matches your photo — each group holds related "
             "types with their own points."
         ),
-        "verify_ok": "✅ Your image passed the automatic check\n{points} — added to your balance ({money}$).",
-        "verify_pending": "🔎 The automatic check ran on your image (quality {score}/100{note}) and its points will be confirmed shortly.",
-        "verify_duplicate": "🔎 The automatic check flagged a duplicate image — its points will be confirmed shortly.",
+        "verify_ok": "✅ Your image passed the quality check\n{points} — added after admin approval ({money}$).",
+        "verify_pending": "🔎 Quality checked ({score}/100{note}); awaiting admin review to confirm points.",
+        "verify_duplicate": "🔎 A duplicate image was flagged — the admin will review its eligibility.",
         "category_body": (
             "Each type has its own points — every {per_dollar} points is $1, "
             "and the points depend on the photo resolution and quality."
@@ -429,8 +430,8 @@ T: dict[str, dict[str, str]] = {
         "submitted": "Task submitted for review.",
         "submitted_points": "📤 Your photo was sent — {points} expected ({money}$). It will be added to your balance after the review.",
         "photo_received": (
-            "🧠 Your photo is being reviewed by AI only.\n"
-            "The reply may take a while as millions of photos arrive from around the world every day.\n"
+            "🔎 Your photo was received and goes through a quality check followed by admin review.\n"
+            "Points are added as soon as it is approved, and you will be notified.\n"
             "Thank you for your patience."
         ),
         "daily_penalty_notice": (
@@ -457,6 +458,7 @@ T: dict[str, dict[str, str]] = {
         "no_wallet": "Complete registration and choose a wallet first.",
         "no_stock": "No stock images yet.",
         "banned": "Your account is suspended.",
+        "need_access": "Your account needs a valid access code before using the bot. Send /start to begin.",
         "cancel": "Cancelled.",
         "stored": "Your message was saved to the inbox.",
         "invalid_number": "Enter a valid amount in cents.",

@@ -114,6 +114,27 @@ def _text(update: Update, key: str, **kwargs) -> str:
     return tr(user_lang(update), key, **kwargs)
 
 
+async def _guard_active(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """بوابة موحّدة: لا يستخدم البوت إلا حساب مسجّل وغير موقوف.
+
+    التحقق من كود الدخول يتم في بداية التسجيل (start/begin/on_access_code)؛ لا يُعاد
+    اشتراطه هنا حتى لا تُحجب الحسابات القديمة التي أكملت التسجيل قبل أكواد الدخول.
+    """
+    uid = update.effective_user.id
+    user = store.get_user(uid)
+    if user is None:
+        key = "need_access"
+    elif user["banned"]:
+        key = "banned"
+    else:
+        return True
+    target = update.message or (update.callback_query.message if update.callback_query else None)
+    if target is not None:
+        sent = await target.reply_text(_text(update, key))
+        track_message(update, context, sent.message_id)
+    return False
+
+
 # أقصى عدد رسائل البوت التي نحتفظ معرّفاتها لحذفها لاحقاً.
 MAX_TRACKED_MESSAGES = 12
 
@@ -857,12 +878,16 @@ async def choose_wallet_change(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 async def act_balance(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if not await _guard_active(update, context):
+        return ConversationHandler.END
     await render(update, context, _balance_screen(update, context))
     return MENU
 
 
 async def _show_account(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """شاشة «حسابي»."""
+    if not await _guard_active(update, context):
+        return ConversationHandler.END
     await render(update, context, _account_screen(update))
     return MENU
 
@@ -872,11 +897,15 @@ async def act_account(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
 
 
 async def act_withdraw(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if not await _guard_active(update, context):
+        return ConversationHandler.END
     await render(update, context, _withdraw_screen(update))
     return AWAIT_WITHDRAW
 
 
 async def save_caption(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if not await _guard_active(update, context):
+        return ConversationHandler.END
     description = (update.message.text or "").strip()
     stock_id = context.user_data.pop("caption_stock_id", None)
     if not stock_id or not description:
@@ -1063,10 +1092,9 @@ async def recheck(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 
 
 async def withdraw_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    user = store.get_user(update.effective_user.id)
-    if not user or not user["consent_at"]:
-        await update.message.reply_text(_text(update, "no_wallet"))
+    if not await _guard_active(update, context):
         return ConversationHandler.END
+    user = store.get_user(update.effective_user.id)
     if context.args and context.args[0].lstrip("-").isdigit():
         context.user_data["withdraw_amount"] = int(context.args[0])
         return await save_withdraw(update, context)
@@ -1075,6 +1103,8 @@ async def withdraw_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 
 async def save_withdraw(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if not await _guard_active(update, context):
+        return ConversationHandler.END
     raw = (update.message.text or "").strip()
     amount = context.user_data.pop("withdraw_amount", None)
     if amount is None:
@@ -1225,14 +1255,14 @@ async def _run_command(context: ContextTypes.DEFAULT_TYPE, command: dict) -> Non
         amount = f"{payload.get('amount_cents', 0) / 100:.2f}"
         await context.bot.send_message(
             chat_id=user["telegram_id"],
-            text=T[user["language"]][key].format(amount=amount),
+            text=T[lang_of(user["language"])][key].format(amount=amount),
         )
     elif action == "recheck_notify":
         user = store.get_user(int(payload["user_id"]))
         if not user:
             raise ValueError("المستخدم غير موجود")
         await context.bot.send_message(
-            chat_id=user["telegram_id"], text=T[user["language"]]["reopened"]
+            chat_id=user["telegram_id"], text=T[lang_of(user["language"])]["reopened"]
         )
     elif not message:
         raise ValueError("الرسالة غير موجودة")

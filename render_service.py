@@ -11,7 +11,13 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
-from dashboard import app as dashboard_app
+import db_persistence
+
+# الاستعادة قبل استيراد dashboard/store حتى لا ينشئ store.init() ملفاً فارغاً
+# يحجب استعادة أحدث نسخة مشفّرة من GitHub أو Telegram.
+db_persistence.restore_if_needed()
+
+from dashboard import app as dashboard_app  # noqa: E402
 
 BASE_DIR = Path(__file__).resolve().parent
 LOG_DIR = BASE_DIR / "logs"
@@ -222,6 +228,7 @@ def stop_workers(processes: dict[str, subprocess.Popen]) -> None:
 def main() -> None:
     global _monitor_thread
     validate_environment()
+    db_persistence.start_backup_scheduler()
     try:
         threading.Thread(
             target=start_workers_delayed, name="worker-starter", daemon=True

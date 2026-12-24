@@ -28,6 +28,16 @@ def connect() -> sqlite3.Connection:
     return connection
 
 
+def _backup_hook(reason: str) -> None:
+    """يجدول نسخة احتياطية مشفّرة بعد أي تعديل حساس، دون تعطيل العملية."""
+    try:
+        import db_persistence
+
+        db_persistence.notify_change(reason)
+    except Exception:
+        pass
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -435,13 +445,15 @@ def get_user(telegram_id: int) -> dict | None:
 
 def register_user(telegram_id: int, username: str | None = None, referred_by: int | None = None) -> None:
     with connect() as connection:
-        connection.execute(
+        cursor = connection.execute(
             """
             INSERT OR IGNORE INTO users (telegram_id, username, referred_by, created_at)
             VALUES (?, ?, ?, ?)
             """,
             (telegram_id, username, referred_by, _now()),
         )
+    if cursor.rowcount:
+        _backup_hook("register_user")
 
 
 def set_language(telegram_id: int, language: str) -> None:
@@ -859,6 +871,7 @@ def complete_onboarding(telegram_id: int) -> None:
         connection.execute(
             "UPDATE users SET consent_at = ? WHERE telegram_id = ?", (_now(), telegram_id)
         )
+        _backup_hook("complete_onboarding")
         referred_by = user["referred_by"]
         if not referred_by:
             return
@@ -893,6 +906,8 @@ def add_balance(telegram_id: int, amount_cents: int) -> None:
             "UPDATE users SET balance_cents = balance_cents + ? WHERE telegram_id = ?",
             (amount_cents, telegram_id),
         )
+    if amount_cents:
+        _backup_hook("add_balance")
 
 
 def list_users(limit: int = 100) -> list[dict]:
@@ -1040,6 +1055,10 @@ def review_task(
         return None
     awarded_points = task["points"] if points is None else max(0, int(points))
     reward = points_to_cents(awarded_points) if awarded_points else task["reward_cents"]
+    reward_reason = (
+        f"مكافأة مهمة {task_id} ({task.get('kind') or ''}"
+        f"{' - ' + (task.get('category') or '') if task.get('category') else ''})"
+    ).strip()
 
     with connect() as connection:
         connection.execute(
@@ -1050,20 +1069,20 @@ def review_task(
             """,
             (decision, note[:500], _now(), awarded_points, reward, task_id),
         )
-        if decision == "accepted":
-            connection.execute(
-                "UPDATE users SET balance_cents = balance_cents + ? WHERE telegram_id = ?",
-                (reward, task["user_id"]),
-            )
-            connection.execute(
-                "INSERT INTO balance_logs (user_id, amount_cents, reason, created_at) VALUES (?,?,?,?)",
-                (
-                    task["user_id"],
-                    reward,
-                    f"مكافأة مهمة مقبولة ({task.get('kind') or ''}{' - ' + (task.get('category') or '') if task.get('category') else ''})".strip(),
-                    _now(),
-                ),
-            )
+        if decision == "accepted" and reward > 0:
+            already_paid = connection.execute(
+                "SELECT 1 FROM balance_logs WHERE user_id = ? AND reason LIKE ? LIMIT 1",
+                (task["user_id"], f"%مكافأة مهمة {task_id}%"),
+            ).fetchone()
+            if not already_paid:
+                connection.execute(
+                    "UPDATE users SET balance_cents = balance_cents + ? WHERE telegram_id = ?",
+                    (reward, task["user_id"]),
+                )
+                connection.execute(
+                    "INSERT INTO balance_logs (user_id, amount_cents, reason, created_at) VALUES (?,?,?,?)",
+                    (task["user_id"], reward, reward_reason[:200], _now()),
+                )
         if penalty_cents:
             connection.execute(
                 "UPDATE users SET balance_cents = balance_cents - ? WHERE telegram_id = ?",
@@ -1073,6 +1092,7 @@ def review_task(
                 "INSERT INTO balance_logs (user_id, amount_cents, reason, created_at) VALUES (?,?,?,?)",
                 (task["user_id"], -penalty_cents, note or "خصم يدوي من المالك", _now()),
             )
+    _backup_hook("review_task")
     return get_task(task_id)
 
 
@@ -1206,6 +1226,7 @@ def set_balance(user_id: int, amount_cents: int, reason: str = "") -> dict | Non
         )
     if difference:
         log_balance_change(user_id, difference, reason or "تعيين الرصيد")
+    _backup_hook("set_balance")
     return get_user(user_id)
 
 
@@ -1221,6 +1242,7 @@ def adjust_balance(user_id: int, delta_cents: int, reason: str = "") -> dict | N
         )
     if delta_cents:
         log_balance_change(user_id, int(delta_cents), reason)
+    _backup_hook("adjust_balance")
     return get_user(user_id)
 
 
@@ -1234,6 +1256,7 @@ def clear_balance(user_id: int, reason: str = "") -> dict | None:
         connection.execute("UPDATE users SET balance_cents = 0 WHERE telegram_id = ?", (user_id,))
     if amount:
         log_balance_change(user_id, -amount, reason or "تصفير الرصيد")
+    _backup_hook("clear_balance")
     return get_user(user_id)
 
 
@@ -1291,6 +1314,7 @@ def apply_daily_penalty(user_id: int, day: str, images: int, points: int) -> int
             "INSERT INTO balance_logs (user_id, amount_cents, reason, created_at) VALUES (?,?,?,?)",
             (user_id, -points_to_cents(deducted), f"خصم {DAILY_PENALTY_PERCENT}% — صور اليوم {images}", _now()),
         )
+    _backup_hook("daily_penalty")
     return deducted
 
 
@@ -1305,7 +1329,9 @@ def reopen_task(task_id: str) -> None:
     with connect() as connection:
         connection.execute(
             """
-            UPDATE tasks SET status = 'pending', reviewer_note = NULL, reviewed_at = NULL
+            UPDATE tasks
+            SET status = 'pending', reviewer_note = NULL, reviewed_at = NULL,
+                points = 0, reward_cents = 0
             WHERE id = ?
             """,
             (task_id,),
@@ -1395,6 +1421,7 @@ def create_withdrawal(user_id: int, amount_cents: int, wallet_type: str, wallet_
             "INSERT INTO balance_logs (user_id, amount_cents, reason, created_at) VALUES (?,?,?,?)",
             (user_id, -amount_cents, f"طلب سحب #{withdrawal_id} (حجز مؤقت)", _now()),
         )
+        _backup_hook("create_withdrawal")
         return withdrawal_id
 
 

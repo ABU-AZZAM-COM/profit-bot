@@ -2,6 +2,7 @@
 
 import asyncio
 import csv
+import hmac
 import io
 import json
 from datetime import datetime, timezone
@@ -11,12 +12,14 @@ from fastapi import FastAPI, File, HTTPException, Query, UploadFile, Depends, Re
 from fastapi.responses import HTMLResponse, StreamingResponse, RedirectResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+import db_persistence
 import store
 from config import (
     ADMIN_TOKEN,
     DAILY_MIN_IMAGES,
     DAILY_PENALTY_PERCENT,
     DASHBOARD_PORT,
+    PANEL_SLUG,
     POINTS_PER_DOLLAR,
     WRONG_CATEGORY_PENALTY_CENTS,
 )
@@ -30,7 +33,7 @@ app = FastAPI(
 
 
 async def verify_admin(request: Request):
-    """التحقق من التوكن في الرأس أو الكوكيز أو المعاملات."""
+    """التحقق من كلمة المرور عبر كوكي HttpOnly أو الرأس (لا كلمة مرور في الرابط)."""
     if not ADMIN_TOKEN:
         # إذا لم يتم ضبط توكن، اللوحة تعمل محلياً فقط ولا تسمح بالوصول الخارجي
         if request.client and request.client.host not in (
@@ -41,20 +44,19 @@ async def verify_admin(request: Request):
             raise HTTPException(status_code=403, detail="Admin token not configured on server")
         return
 
-    token = (
-        request.headers.get("X-Admin-Token")
-        or request.query_params.get("token")
-        or request.cookies.get("admin_token")
-    )
-    if token != ADMIN_TOKEN:
-        raise HTTPException(status_code=401, detail="Invalid admin token")
+    token = request.headers.get("X-Admin-Token") or request.cookies.get("admin_token")
+    # توافق مع الروابط القديمة التي كانت تمرّر التوكن في الاستعلام
+    if not token:
+        token = request.query_params.get("token") or ""
+    if not hmac.compare_digest(str(token), ADMIN_TOKEN):
+        raise HTTPException(status_code=401, detail="كلمة المرور غير صحيحة")
 
 
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     # قائمة المسارات التي لا تتطلب مصادقة
-    public_paths = ("/login", "/ping", "/health")
-    if any(request.url.path.startswith(p) for p in public_paths):
+    public_paths = ("/login", "/logout", "/ping", "/health", "/manifest.webmanifest", "/sw.js")
+    if any(request.url.path == p or request.url.path.startswith(p + "/") for p in public_paths):
         return await call_next(request)
 
     try:
@@ -62,43 +64,164 @@ async def auth_middleware(request: Request, call_next):
     except HTTPException as e:
         if request.url.path.startswith("/api/"):
             return JSONResponse({"detail": e.detail}, status_code=e.status_code)
-        return RedirectResponse(url="/login")
+        target = f"/login?next={request.url.path}" if request.url.path != "/" else "/login"
+        return RedirectResponse(url=target)
 
     return await call_next(request)
 
 
+LOGIN_PAGE = r"""<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1120">
+<title>دخول لوحة الإدارة — بوت الربح</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<style>
+  :root{--bg:#0b1120;--card:#131c31;--line:#263450;--text:#e8eefb;--muted:#8fa1c0;--brand:#3b82f6;--ok:#22c55e}
+  *{box-sizing:border-box}
+  body{min-height:100vh;margin:0;display:grid;place-items:center;padding:20px;color:var(--text);
+    font-family:"Segoe UI",Tahoma,"Noto Kufi Arabic",Arial,sans-serif;
+    background:radial-gradient(900px 500px at 80% -10%,#1b2d50 0%,var(--bg) 60%)}
+  .card{width:min(100%,390px);background:var(--card);border:1px solid var(--line);border-radius:20px;
+    padding:30px 26px;box-shadow:0 24px 60px rgba(0,0,0,.35)}
+  .logo{width:56px;height:56px;border-radius:16px;display:grid;place-items:center;font-size:28px;
+    background:linear-gradient(135deg,#3b82f6,#1d4ed8);margin-bottom:16px}
+  h1{font-size:21px;margin:0 0 6px}
+  p{color:var(--muted);margin:0 0 22px;font-size:13px}
+  label{display:block;font-size:13px;margin-bottom:8px;color:var(--muted)}
+  .field{position:relative}
+  input{width:100%;padding:13px 44px 13px 13px;margin-bottom:14px;background:#0e1629;
+    border:1px solid var(--line);color:#fff;border-radius:11px;font-size:16px;outline:none}
+  input:focus{border-color:var(--brand);box-shadow:0 0 0 3px rgba(59,130,246,.18)}
+  .eye{position:absolute;left:12px;top:12px;background:none;border:0;color:var(--muted);cursor:pointer;font-size:18px}
+  button{width:100%;padding:13px;background:linear-gradient(135deg,#3b82f6,#1d4ed8);border:0;
+    color:#fff;border-radius:11px;font-size:15px;font-weight:700;cursor:pointer}
+  button:active{transform:scale(.99)}
+  .msg{margin-top:14px;font-size:13px;min-height:20px;text-align:center;color:var(--ok)}
+  .msg.err{color:#f87171}
+  .hint{margin-top:18px;font-size:11px;color:var(--muted);text-align:center;line-height:1.7}
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="logo">💼</div>
+  <h1>لوحة قيادة بوت الربح</h1>
+  <p>أدخل كلمة المرور للوصول من الهاتف أو الحاسوب</p>
+  <form id="form" autocomplete="on">
+    <label for="pass">كلمة المرور</label>
+    <div class="field">
+      <input id="pass" name="token" type="password" placeholder="••••••••••••" required autofocus>
+      <button type="button" class="eye" id="eye" aria-label="إظهار كلمة المرور">👁️</button>
+    </div>
+    <button type="submit" id="submit">دخول آمن</button>
+    <div class="msg" id="msg"></div>
+  </form>
+  <div class="hint">الجلسة محفوظة في كوكي HttpOnly ولا تُرسل كلمة المرور داخل الرابط.<br>يمكنك إضافة اللوحة إلى الشاشة الرئيسية للوصول السريع.</div>
+</div>
+<script>
+const form=document.getElementById('form'), msg=document.getElementById('msg');
+const pass=document.getElementById('pass'), eye=document.getElementById('eye');
+eye.onclick=()=>{pass.type=pass.type==='password'?'text':'password';};
+form.onsubmit=async e=>{
+  e.preventDefault();
+  msg.className='msg'; msg.textContent='جارٍ التحقق...';
+  try{
+    const r=await fetch('/login',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({token:pass.value})});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok){msg.className='msg err';msg.textContent=d.detail||'كلمة المرور غير صحيحة';return;}
+    const next=new URLSearchParams(location.search).get('next')||location.pathname.replace(/^\/login\/?$/,'/');
+    location.replace(next.startsWith('/')&&!next.startsWith('//')?next:'/');
+  }catch(err){msg.className='msg err';msg.textContent='تعذّر الاتصال، حاول مرة أخرى';}
+};
+if('serviceWorker' in navigator){navigator.serviceWorker.register('/sw.js').catch(()=>{});}
+</script>
+</body>
+</html>
+"""
+
+
 @app.get("/login", response_class=HTMLResponse)
 def login_page(token: str | None = None):
-    if token and token == ADMIN_TOKEN:
-        resp = RedirectResponse(url="/")
-        resp.set_cookie("admin_token", token, httponly=True, samesite="lax")
+    # توافق مع الروابط القديمة: إن وُجدت كلمة صحيحة ننشئ الجلسة ونحوّل دون إبقائها في الرابط
+    if token and ADMIN_TOKEN and hmac.compare_digest(token, ADMIN_TOKEN):
+        resp = RedirectResponse(url="/", status_code=303)
+        resp.set_cookie("admin_token", token, httponly=True, samesite="lax", max_age=60 * 60 * 24 * 30)
         return resp
-    return """
-    <!doctype html>
-    <html lang="ar" dir="rtl">
-    <head><meta charset="utf-8"><title>تسجيل الدخول</title>
-    <style>
-        body{background:#0b1120;color:#e8eefb;font-family:sans-serif;display:grid;place-items:center;height:100vh;margin:0}
-        form{background:#131c31;padding:25px;border-radius:12px;border:1px solid #263450;width:300px}
-        input{width:100%;padding:10px;margin:10px 0;background:#1a2540;border:1px solid #263450;color:#fff;border-radius:6px}
-        button{width:100%;padding:10px;background:#3b82f6;border:none;color:#fff;border-radius:6px;cursor:pointer}
-    </style>
-    </head>
-    <body>
-    <form method="get" action="/login">
-        <h3 style="margin-top:0">لوحة الإدارة</h3>
-        <input type="password" name="token" placeholder="أدخل رمز الإدارة" required>
-        <button type="submit">دخول</button>
-    </form>
-    </body>
-    </html>
-    """
+    return HTMLResponse(LOGIN_PAGE)
+
+
+@app.post("/login")
+async def login_submit(request: Request):
+    raw = ""
+    content_type = request.headers.get("content-type", "")
+    if "application/json" in content_type:
+        try:
+            body = await request.json()
+            raw = str(body.get("token", ""))
+        except Exception:
+            raw = ""
+    else:
+        form = await request.form()
+        raw = str(form.get("token", ""))
+    if not ADMIN_TOKEN or not hmac.compare_digest(raw, ADMIN_TOKEN):
+        raise HTTPException(status_code=401, detail="كلمة المرور غير صحيحة")
+    next_path = request.query_params.get("next") or "/"
+    if not next_path.startswith("/") or next_path.startswith("//"):
+        next_path = "/"
+    resp = JSONResponse({"ok": True, "next": next_path})
+    resp.set_cookie(
+        "admin_token",
+        raw,
+        httponly=True,
+        samesite="lax",
+        secure=request.url.scheme == "https",
+        max_age=60 * 60 * 24 * 30,
+    )
+    return resp
+
+
+@app.post("/logout")
+def logout():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie("admin_token")
+    return resp
+
+
+@app.get("/manifest.webmanifest")
+def manifest():
+    return JSONResponse(
+        {
+            "name": "لوحة قيادة بوت الربح",
+            "short_name": "بوت الربح",
+            "start_url": f"/{PANEL_SLUG}",
+            "display": "standalone",
+            "background_color": "#0b1120",
+            "theme_color": "#0b1120",
+            "dir": "rtl",
+            "lang": "ar",
+            "icons": [],
+        }
+    )
+
+
+@app.get("/sw.js", response_class=HTMLResponse)
+def service_worker():
+    return HTMLResponse(
+        "self.addEventListener('install',e=>self.skipWaiting());"
+        "self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));",
+        media_type="application/javascript",
+    )
 
 PAGE = r"""<!doctype html>
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1120">
+<link rel="manifest" href="/manifest.webmanifest">
 <title>لوحة تحكم بوت الربح</title>
 <style>
   :root{
@@ -168,13 +291,40 @@ PAGE = r"""<!doctype html>
   .decide input[type=number]{width:86px}
   .muted{color:var(--muted)}
   .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .backup-box{display:grid;gap:8px}
+  .backup-box .kv{display:flex;justify-content:space-between;gap:10px;border-bottom:1px dashed var(--line);padding:5px 0;font-size:13px}
+  .backup-box .kv b{font-weight:600}
+  textarea{resize:vertical}
+  @media (max-width:760px){
+    header{padding:11px 13px;gap:8px}
+    .brand{font-size:16px}
+    .brand span.logo{width:30px;height:30px;font-size:16px}
+    .live{font-size:11.5px;gap:6px;flex-wrap:wrap;margin-inline-start:0}
+    main{padding:12px 12px 46px}
+    .stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+    .stat{padding:11px 12px}
+    .stat .v{font-size:18px}
+    .tabs{flex-wrap:nowrap;overflow-x:auto;padding-bottom:6px;margin-inline:-4px;scrollbar-width:thin}
+    .tabs button{flex:0 0 auto;padding:8px 13px;font-size:13px}
+    .grid{grid-template-columns:1fr}
+    .card{padding:12px;border-radius:12px}
+    .card.flex{flex-direction:column;gap:10px}
+    img{max-width:100%;height:auto}
+    .toolbar{gap:7px}
+    .field{flex:1 1 140px}
+    .field input,.field select{min-width:0;width:100%}
+    button.act,.tabs button{min-height:38px}
+    table{font-size:12px}
+    .toast{font-size:12.5px}
+  }
 </style>
 </head>
 <body>
 <header>
   <div class="brand"><span class="logo">🤖</span> لوحة تحكم بوت الربح</div>
   <div class="live"><span class="dot"></span> مباشر · آخر تحديث <span id="updated">--:--:--</span>
-    <button class="act ghost" onclick="load()">تحديث</button></div>
+    <button class="act ghost" onclick="load()">تحديث</button>
+    <button class="act ghost" onclick="doLogout()">خروج</button></div>
 </header>
 <main>
   <section class="stats" id="stats"></section>
@@ -187,7 +337,7 @@ PAGE = r"""<!doctype html>
     <button data-tab="codes">أكواد الدخول</button>
     <button data-tab="categories">أنواع الصور</button>
     <button data-tab="audit">سجل العمليات</button>
-    <button data-tab="commandCenter">???? ???????</button>
+    <button data-tab="commandCenter">مركز القيادة</button>
   </nav>
 
   <div id="tasks" class="tab"></div>
@@ -702,8 +852,8 @@ function startLive(){
   }catch(e){}
 }
 async function renderCommandCenter(){
-  const [sys, cmds] = await Promise.all([api('/api/system'), api('/api/commands?limit=50')]);
-  const signature = JSON.stringify([sys.time, sys.warnings, (sys.processes||[]).map(p=>p.pid), (cmds.items||[]).map(c=>c.id+':'+c.status)]);
+  const [sys, cmds, backup] = await Promise.all([api('/api/system'), api('/api/commands?limit=50'), api('/api/backup')]);
+  const signature = JSON.stringify([sys.time, sys.warnings, (sys.processes||[]).map(p=>p.pid), (cmds.items||[]).map(c=>c.id+':'+c.status), backup.last_backup&&backup.last_backup.at, backup.row_counts]);
   if(!changed('commandCenter', signature)) return;
   const warn = (sys.warnings||[]).map(w=>`<div class="toast err" style="position:static;animation:none">${esc(w)}</div>`).join('');
   const procs = (sys.processes||[]).length ? `<table style="width:100%;border-collapse:collapse">
@@ -735,25 +885,69 @@ async function renderCommandCenter(){
         <div class="meta" style="margin-top:8px">المسار: <code>${esc(sys.db_path||'')}</code></div>
       </div>
       <div class="card">
-        <div style="font-weight:700;margin-bottom:8px">إرسال إشعار للمستخدمين</div>
-        <div class="meta">يُرسل عبر طابور أوامر البوت. اترك المعرّفات فارغاً للإرسال لكل غير المحظورين.</div>
-        <textarea id="bcText" rows="4" style="width:100%;margin-top:8px" placeholder="نص الإشعار: عروض، مكافآت، خصومات، تحديثات..."></textarea>
-        <input id="bcIds" style="width:100%;margin-top:8px" placeholder="معرّفات المستخدمين مفصولة بفواصل (اختياري) مثال: 123,456">
+        <div style="font-weight:700;margin-bottom:8px">????? ????? / ????? ??????????</div>
+        <div class="meta">????? ??? ????? ????? ????? (???? ?? ?????). ???? ????????? ????? ??????? ??? ??? ?????????.</div>
+        <div class="row" style="margin:8px 0">
+          <button class="act ghost" type="button" onclick="setTemplate('?? ??? ????! ????? ?????? ? ???? ????? ????.')">?? ???</button>
+          <button class="act ghost" type="button" onclick="setTemplate('?? ?????: ???? 3 ??? ??? ????? ????? ?????? ?????.')">?? ?????</button>
+          <button class="act ghost" type="button" onclick="setTemplate('? ??? ?????? ?????? ????? ????? ????.')">? ?????</button>
+        </div>
+        <textarea id="bcText" rows="4" style="width:100%;margin-top:4px" placeholder="?? ???????: ????? ??????? ??????? ???????..."></textarea>
+        <input id="bcIds" style="width:100%;margin-top:8px" placeholder="??????? ?????????? ?????? ?????? (???????) ????: 123,456">
         <div class="row" style="margin-top:8px">
-          <button class="act" onclick="sendBroadcast()">إرسال الإشعار</button>
-          <span class="muted">سيُسجَّل في سجل العمليات.</span>
+          <button class="act" onclick="sendBroadcast()">????? ???????</button>
+          <span class="muted">???????? ?? ??? ???????? ?????? ???? ?????.</span>
         </div>
       </div>
     </div>
-    <div class="card" style="margin-top:12px">
-      <div style="font-weight:700;margin-bottom:8px">آخر أوامر البوت / الإشعارات</div>
-      ${(cmds.items||[]).length ? `<div style="overflow:auto"><table style="width:100%;border-collapse:collapse">
-        <tr><th style="text-align:right;padding:6px">#</th><th>الإجراء</th><th>الحالة</th><th>البيانات</th><th>الوقت</th></tr>
-        ${cmdRows}
-      </table></div>` : `<div class="empty">لا توجد أوامر بعد.</div>`}
+    <div class="grid">
+      <div class="card">
+        <div style="font-weight:700;margin-bottom:8px">?? ????? ?????? ?????? ?????????</div>
+        <div class="backup-box">
+          <div class="kv"><span>??????? ????????</span><b>${esc((backup.targets_configured||[]).map(x=>x==='github'?'GitHub':'Telegram').join(' + ')||'??? ??????')}</b></div>
+          <div class="kv"><span>??? ????</span><b>${backup.last_backup&&backup.last_backup.at?esc(backup.last_backup.at):'?? ????? ???'}</b></div>
+          <div class="kv"><span>???? ??? ????</span><b>${backup.last_backup&&backup.last_backup.ok?'? ?????':(backup.last_backup&&backup.last_backup.at?'?? ????':'?')}</b></div>
+          <div class="kv"><span>?????? ????????</span><b>${esc(Object.entries(backup.row_counts||{}).map(([k,v])=>k+':'+v).join(' ? '))}</b></div>
+        </div>
+        ${backup.last_backup&&backup.last_backup.error?'<div class="toast err" style="position:static;animation:none">'+esc(backup.last_backup.error)+'</div>':''}
+        <div class="row" style="margin-top:10px">
+          <button class="act" onclick="runBackup()">????? ???? ????</button>
+          <button class="act warn" onclick="restoreBackup()">??????? ??????</button>
+        </div>
+        <div class="meta" style="margin-top:8px">????? ?????? AES-GCM ?????? ???????? ?? ???? ???? ?? ????? ????? ???????? ???????? ??? ??? ??????.</div>
+      </div>
+      <div class="card">
+        <div style="font-weight:700;margin-bottom:8px">???? ??????? ???????</div>
+        <div class="backup-box">
+          <div class="kv"><span>????? ????????</span><b><code>${esc(sys.db_path||'')}</code></b></div>
+          <div class="kv"><span>??? ?????</span><b>${Math.round((backup.db_bytes||0)/1024)} KB</b></div>
+          <div class="kv"><span>??? ???</span><b>${esc((sys.time||'').slice(11,19))}</b></div>
+        </div>
+        <div class="meta" style="margin-top:8px">???? ?????? ?????? ?? ???? HttpOnly ??? ???? ?? ???????. ?????? ?????? ??????: <code>/panel</code></div>
+      </div>
     </div>`;
 }
 
+function setTemplate(text){ const el=$('bcText'); if(el){ el.value=text; el.focus(); } }
+async function runBackup(){
+  try{
+    const r = await api('/api/backup/run',{method:'POST'});
+    toast(r.ok ? '?? ??? ???? ?????? ??: '+(r.targets||[]).join(', ') : '??? ?????: '+(r.error||''), r.ok?'ok':'err');
+    load();
+  }catch(e){}
+}
+async function restoreBackup(){
+  if(!confirm('???? ??????? ???????? ??????? ????? ???? ?????? ?????. ?? ??? ??????')) return;
+  try{
+    const r = await api('/api/backup/restore',{method:'POST'});
+    toast(r.restored ? '??? ????????? ?? '+r.source : '?? ??????: '+(r.reason||''), r.ok?'ok':'err');
+    load();
+  }catch(e){}
+}
+async function doLogout(){
+  try{ await fetch('/logout',{method:'POST'}); }catch(e){}
+  location.replace('/login');
+}
 async function sendBroadcast(){
   const text = $('bcText').value.trim();
   if(!text) return toast('اكتب نص الإشعار أولاً','err');
@@ -794,6 +988,7 @@ document.querySelectorAll('#tabs button').forEach(b=>b.onclick = ()=>{
   load();
 });
 
+if('serviceWorker' in navigator){navigator.serviceWorker.register('/sw.js').catch(()=>{});}
 load().catch(()=>{});
 startLive();
 setInterval(async()=>{
@@ -830,6 +1025,45 @@ async def index(request: Request):
     except HTTPException:
         return RedirectResponse(url="/login")
     return PAGE
+
+
+@app.get(f"/{PANEL_SLUG}", response_class=HTMLResponse)
+async def panel_entry(request: Request):
+    """الرابط المخصص السهل للهاتف، محمي بنفس كلمة المرور."""
+    try:
+        await verify_admin(request)
+    except HTTPException:
+        return RedirectResponse(url=f"/login?next=/{PANEL_SLUG}")
+    return PAGE
+
+
+@app.get("/api/backup")
+def backup_status() -> dict:
+    """حالة الحفظ الدائم والنسخ الاحتياطي دون كشف أي أسرار."""
+    data = db_persistence.status()
+    with store.connect() as connection:
+        counts = {}
+        for table in ("users", "tasks", "balance_logs", "withdrawals", "commands", "admin_actions"):
+            counts[table] = connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+    data["row_counts"] = counts
+    data["ok"] = bool(data["targets_configured"]) and data["last_backup"].get("ok", False)
+    return data
+
+
+@app.post("/api/backup/run")
+def backup_run() -> dict:
+    """إنشاء نسخة مشفّرة فورية في GitHub وTelegram."""
+    result = db_persistence.run_backup("manual", force=True)
+    store.add_admin_action("نسخة احتياطية", "manual", json.dumps(result, ensure_ascii=False))
+    return result
+
+
+@app.post("/api/backup/restore")
+def backup_restore() -> dict:
+    """استعادة قاعدة البيانات من أحدث نسخة مشفّرة (تُفضَّل الأحدث عند التعارض)."""
+    restored = db_persistence.restore_latest(force=True)
+    store.add_admin_action("استعادة نسخة", "latest", json.dumps(restored, ensure_ascii=False))
+    return restored
 
 
 @app.get("/api/stats")
@@ -915,6 +1149,7 @@ def system_status() -> dict:
         "warnings": warnings,
         "db_path": str(store.DB_PATH),
         "media_dir": str(store.MEDIA_DIR),
+        "persistence": db_persistence.status(),
     }
 
 
@@ -1072,7 +1307,7 @@ def _review_and_notify(
     task = store.review_task(task_id, decision, note, points, penalty_cents)
     if not task:
         return None, "already_reviewed"
-    from bot_adapter import T
+    from i18n import T, lang_of
 
     user = store.get_user(task["user_id"])
     if not user:

@@ -21,3 +21,11 @@ services:
         sync: false
       - key: ADMIN_TOKEN
         sync: false
+      - key: GITHUB_BACKUP_TOKEN
+        sync: false
+      - key: GITHUB_BACKUP_REPO
+        value: ABU-AZZAM-COM/profit-bot
+      - key: GITHUB_BACKUP_BRANCH
+        value: db-backup
+      - key: PANEL_SLUG
+        value: panel

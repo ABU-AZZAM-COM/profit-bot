@@ -65,3 +65,18 @@ def _parse_ids(value: str) -> set[int]:
 
 
 OWNER_IDS = _parse_ids(os.getenv("OWNER_IDS", ""))
+
+# مسار لوحة التحكم المخصص (رابط سهل للهاتف محمي بكلمة سر ADMIN_TOKEN).
+PANEL_SLUG = os.getenv("PANEL_SLUG", "panel").strip().strip("/") or "panel"
+
+# النسخ الاحتياطي المشفّر: يُحفظ في فرع GitHub منفصل وفي Telegram لمنع فقدان
+# بيانات المستخدمين عند إعادة نشر Render أو سكونه. لا تُكتب أي أسرار في الكود.
+GITHUB_BACKUP_TOKEN = os.getenv("GITHUB_BACKUP_TOKEN", "").strip()
+GITHUB_BACKUP_REPO = os.getenv("GITHUB_BACKUP_REPO", "ABU-AZZAM-COM/profit-bot").strip()
+GITHUB_BACKUP_BRANCH = os.getenv("GITHUB_BACKUP_BRANCH", "db-backup").strip() or "db-backup"
+BACKUP_CHAT_ID = os.getenv("BACKUP_CHAT_ID", "").strip() or FORWARD_CHAT_ID or (
+    str(next(iter(OWNER_IDS))) if OWNER_IDS else ""
+)
+BACKUP_INTERVAL_SEC = max(60, _int_setting("BACKUP_INTERVAL_SEC", 3600))
+BACKUP_MIN_INTERVAL_SEC = max(5, _int_setting("BACKUP_MIN_INTERVAL_SEC", 60))
+BACKUP_PASSPHRASE = os.getenv("BACKUP_PASSPHRASE", "").strip() or ADMIN_TOKEN
