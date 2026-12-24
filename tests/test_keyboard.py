@@ -305,3 +305,90 @@ def test_tracked_messages_are_cleared_on_the_next_screen():
 
     assert first.message_id in chat.deleted
     assert len(chat.visible()) == 1
+
+
+def test_press_deletes_user_button_message_previous_screens_and_notifications():
+    """بعد الضغط: يبقى فقط العمل الحالي + رسالة لوحة الأزرار السريعة."""
+    register_user()
+    chat = Chat()
+    context = FakeContext(chat)
+    store.set_chat_state(4242, {"keyboard_signature": "keyboard:ar"})
+    # رسالة لوحة الأزرار السريعة (لا يجب حذفها أبداً)
+    keyboard_msg = FakeMessage(chat, "لوحة الأزرار")
+    store.set_chat_state(
+        4242, {"keyboard_signature": "keyboard:ar", "keyboard": keyboard_msg.message_id}
+    )
+    old_screen = FakeMessage(chat, "شاشة قديمة")
+    old_notice = FakeMessage(chat, "إشعار قديم من الإدارة")
+    old_user_message = chat.new_id()  # رسالة مستخدم سابقة (نص/أمر)
+    current_user_button = chat.new_id()  # رسالة ضغط الزر السريع الحالية
+
+    state = store.get_chat_state(4242)
+    state["messages"] = [old_screen.message_id, old_user_message]
+    store.set_chat_state(4242, state)
+    bot_adapter.remember_chat_message(4242, old_notice.message_id)
+
+    update = FakeUpdate(
+        chat,
+        message=FakeMessage(chat, "💰 رصيدي", message_id=current_user_button, bot=False),
+    )
+    assert run(bot_adapter.handle_keyboard(update, context)) == bot_adapter.MENU
+
+    visible = chat.visible()
+    assert len(visible) == 2, "الشاشة الحالية + رسالة لوحة الأزرار فقط"
+    assert any("رصيدك" in text for text in visible)
+    assert keyboard_msg.message_id in chat.messages
+    for mid in (old_screen.message_id, old_notice.message_id, old_user_message, current_user_button):
+        assert mid in chat.deleted, f"يجب حذف الرسالة {mid}"
+    assert "الرصيد" not in chat.visible()
+
+
+def test_callback_press_cleans_everything_except_current_screen_and_keyboard():
+    """الضغط على زر داخلي يحذف الرسائل الأخرى ورسائل المستخدم ويُبقي الشاشة الحالية."""
+    register_user()
+    chat = Chat()
+    context = FakeContext(chat)
+    keyboard_msg = FakeMessage(chat, "لوحة الأزرار")
+    store.set_chat_state(
+        4242, {"keyboard_signature": "keyboard:ar", "keyboard": keyboard_msg.message_id}
+    )
+    old_screen = FakeMessage(chat, "شاشة سابقة")
+    current_screen = FakeMessage(chat, "الشاشة الحالية")
+    old_user_photo = chat.new_id()
+
+    state = store.get_chat_state(4242)
+    state["messages"] = [old_screen.message_id, old_user_photo]
+    store.set_chat_state(4242, state)
+
+    class QueryMessage(FakeMessage):
+        async def edit_message_text(self, text, **kwargs):
+            chat.add(self.message_id, text)
+            return self
+
+    class Callback:
+        data = "act:balance"
+        answered = False
+        message = None
+
+        async def answer(self, *args, **kwargs):
+            self.answered = True
+
+        async def edit_message_text(self, text, **kwargs):
+            return await self.message.edit_message_text(text, **kwargs)
+
+    callback = Callback()
+    callback.message = QueryMessage(chat, "الشاشة الحالية", message_id=current_screen.message_id)
+
+    update = FakeUpdate(chat, message=None, callback=callback)
+
+    async def _run():
+        await bot_adapter.act_balance(update, context)
+
+    run(_run())
+
+    assert old_screen.message_id in chat.deleted
+    assert old_user_photo in chat.deleted
+    assert current_screen.message_id in chat.messages
+    assert keyboard_msg.message_id in chat.messages
+    assert len(chat.visible()) == 2
+

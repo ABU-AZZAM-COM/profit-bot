@@ -262,6 +262,11 @@ def _record_incoming_update(update: Update, context: ContextTypes.DEFAULT_TYPE, 
         reply_to_ref=reply_to_ref,
         auto_read=(kind == "button"),
     )
+    # تتبّع رسالة المستخدم نفسها (أمر/زر/نص/صورة) حتى يحذفها التنظيف التالي.
+    try:
+        track_message(update, context, getattr(message, "message_id", None))
+    except Exception:
+        pass
     if (
         created
         and payload["media_file_id"]
@@ -320,29 +325,27 @@ async def log_incoming_callback(update: Update, context: ContextTypes.DEFAULT_TY
     return None
 
 
-# أقصى عدد رسائل البوت التي نحتفظ معرّفاتها لحذفها لاحقاً.
-MAX_TRACKED_MESSAGES = 12
+# أقصى عدد رسائل المحادثة التي نحتفظ بمعرّفاتها للحذف عند التنظيف.
+MAX_TRACKED_MESSAGES = 100
 
 
 def _chat_state(update: Update | None, context: ContextTypes.DEFAULT_TYPE) -> dict:
-    """حالة المحادثة: رسائل البوت التي تُحذف + رسالة اللوحة السريعة.
+    """حالة المحادثة: كل رسائل المحادثة القابلة للحذف + رسالة اللوحة السريعة.
 
-    تُحفظ في قاعدة البيانات حتى يبقى تنظيف المحادثة يعمل بعد إعادة تشغيل البوت.
+    تُقرأ من قاعدة البيانات في كل مرة (لا ذاكرة محلية قديمة) حتى تلتقط أيضاً
+    الرسائل التي أرسلها العامل في الخلفية (الإشعارات والردود) ويُحذفها التنظيف.
     """
-    state = context.user_data.get("chat_state")
-    if state is None:
-        user_id = None
-        if update is not None and getattr(update, "effective_user", None) is not None:
-            user_id = update.effective_user.id
-        if user_id is None:
-            user_id = context.user_data.get("bot_user_id")
-        if user_id is not None:
-            context.user_data["bot_user_id"] = user_id
-            state = store.get_chat_state(user_id) or {}
-        else:
-            state = {}
+    user_id = None
+    if update is not None and getattr(update, "effective_user", None) is not None:
+        user_id = update.effective_user.id
+    if user_id is None:
+        user_id = context.user_data.get("bot_user_id")
+    if user_id is not None:
+        context.user_data["bot_user_id"] = user_id
+        state = store.get_chat_state(user_id) or {}
         context.user_data["chat_state"] = state
-    return state
+        return state
+    return context.user_data.get("chat_state") or {}
 
 
 def _save_chat_state(context: ContextTypes.DEFAULT_TYPE, state: dict) -> None:
@@ -351,6 +354,17 @@ def _save_chat_state(context: ContextTypes.DEFAULT_TYPE, state: dict) -> None:
     if user_id is None:
         return
     store.set_chat_state(user_id, state)
+
+
+def remember_chat_message(user_id: int, message_id: int | None) -> None:
+    """يتذكّر رسالة أرسلها البوت من عامل الخلفية (إشعار/رد) ليحذفها التنظيف التالي."""
+    if not message_id:
+        return
+    state = store.get_chat_state(int(user_id)) or {}
+    ids = [mid for mid in state.get("messages", []) if mid != message_id]
+    ids.append(int(message_id))
+    state["messages"] = ids[-MAX_TRACKED_MESSAGES:]
+    store.set_chat_state(int(user_id), state)
 
 
 def track_message(
@@ -393,13 +407,21 @@ async def clear_previous(
         chat_id = context.user_data.get("bot_chat_id")
     if chat_id is None or delete is None:
         return
+    failed: list[int] = []
     for message_id in ids:
         if context.user_data.get("wizard_message_id") == message_id:
             context.user_data.pop("wizard_message_id", None)
         try:
             await delete(chat_id=chat_id, message_id=message_id)
         except Exception as error:  # pragma: no cover - يعتمد على الشبكة
+            failed.append(message_id)
             log.debug("تعذّر حذف الرسالة %s: %s", message_id, error)
+    if failed:
+        # نُبقي ما فشل حذفه لإعادة المحاولة في التنظيف التالي بدل فقدانه.
+        fresh = _chat_state(update, context)
+        kept = [mid for mid in fresh.get("messages", []) if mid not in failed]
+        fresh["messages"] = (kept + failed)[-MAX_TRACKED_MESSAGES:]
+        _save_chat_state(context, fresh)
 
 
 def compose_screen(text: str, context: ContextTypes.DEFAULT_TYPE) -> str:
@@ -495,33 +517,36 @@ async def render(
     screen: tuple[str, InlineKeyboardMarkup],
     scope: str = "menu",
 ) -> None:
-    """يعرض شاشة.
+    """يعرض شاشة واحدة ثم ينظّف كل ما عداها في المحادثة.
 
-    `scope="wizard"`: يحرّر رسالة المعالج نفسها فيختفي ما قبلها.
-    `scope="menu"`: يحرّر الرسالة التي تحمل الزر المضغوط (شاشات القائمة).
-    في الحالتين تُحذف بقية رسائل البوت حتى تبقى المحادثة نظيفة.
+    قاعدة التنظيف: تبقى الشاشة الحالية + رسالة لوحة الأزرار السريعة فقط،
+    وتُحذف كل رسائل المستخدم والبوت السابقة (الأوامر، نصوص الأزرار، الصور،
+    الشاشات القديمة، الإشعارات السابقة). يتم التنظيف بعد عرض الشاشة الجديدة
+    حتى لا يُحذف سياق الرد قبل إرساله.
     """
     text, keyboard = screen
     text = compose_screen(text, context)
     query = update.callback_query
+    chat_id = update.effective_chat.id if getattr(update, "effective_chat", None) else None
 
     if scope == "wizard":
         wizard_id = context.user_data.get("wizard_message_id")
         if wizard_id:
-            await clear_previous(update, context, keep_id=wizard_id)
             try:
                 await context.bot.edit_message_text(
-                    chat_id=update.effective_chat.id,
+                    chat_id=chat_id,
                     message_id=wizard_id,
                     text=text,
                     reply_markup=keyboard,
                 )
                 track_message(update, context, wizard_id)
+                await clear_previous(update, context, keep_id=wizard_id)
                 if query is not None:
                     await query.answer()
                 return
             except BadRequest as error:
                 if "not modified" in str(error).lower():
+                    await clear_previous(update, context, keep_id=wizard_id)
                     if query is not None:
                         await query.answer()
                     return
@@ -530,57 +555,63 @@ async def render(
     if query is not None:
         message = query.message
         keep_id = message.message_id if message is not None else None
-        await clear_previous(update, context, keep_id=keep_id)
         try:
             await query.edit_message_text(text, reply_markup=keyboard)
             track_message(update, context, keep_id)
+            await clear_previous(update, context, keep_id=keep_id)
         except BadRequest:
             if message is not None and getattr(message, "caption", None) is not None:
                 try:
                     await query.edit_message_caption(text, reply_markup=keyboard)
                     track_message(update, context, keep_id)
+                    await clear_previous(update, context, keep_id=keep_id)
                 except BadRequest:
-                    await clear_previous(update, context)
                     sent = await message.reply_text(text, reply_markup=keyboard)
                     track_message(update, context, sent.message_id)
+                    await clear_previous(update, context, keep_id=sent.message_id)
                     return sent.message_id
             else:
-                await clear_previous(update, context)
                 sent = await message.reply_text(text, reply_markup=keyboard)
                 track_message(update, context, sent.message_id)
+                await clear_previous(update, context, keep_id=sent.message_id)
                 return sent.message_id
         finally:
-            await query.answer()
+            try:
+                await query.answer()
+            except Exception:
+                pass
         return None
 
-    await clear_previous(update, context)
     sent = await update.message.reply_text(text, reply_markup=keyboard)
     track_message(update, context, sent.message_id)
+    await clear_previous(update, context, keep_id=sent.message_id)
     return sent.message_id
 
 
 async def render_wizard(
     update: Update, context: ContextTypes.DEFAULT_TYPE, screen: tuple[str, InlineKeyboardMarkup]
 ) -> None:
-    """يرسم شاشة المعالج على الرسالة نفسها ويثبّت معرّفها."""
+    """يرسم شاشة المعالج على الرسالة نفسها ثم يحذف كل ما عداها ولوحة الأزرار."""
     text, keyboard = screen
     text = compose_screen(text, context)
     wizard_id = context.user_data.get("wizard_message_id")
+    chat_id = update.effective_chat.id if getattr(update, "effective_chat", None) else None
     if wizard_id:
-        await clear_previous(update, context, keep_id=wizard_id)
         try:
             await context.bot.edit_message_text(
-                chat_id=update.effective_chat.id,
+                chat_id=chat_id,
                 message_id=wizard_id,
                 text=text,
                 reply_markup=keyboard,
             )
             track_message(update, context, wizard_id)
+            await clear_previous(update, context, keep_id=wizard_id)
             if update.callback_query is not None:
                 await update.callback_query.answer()
             return
         except BadRequest as error:
             if "not modified" in str(error).lower():
+                await clear_previous(update, context, keep_id=wizard_id)
                 if update.callback_query is not None:
                     await update.callback_query.answer()
                 return
@@ -589,10 +620,10 @@ async def render_wizard(
         # تحديث بزر بلا رسالة معالج معروفة: نحرّر الرسالة التي تحمل الزر.
         await render(update, context, (text, keyboard))
         return
-    await clear_previous(update, context)
     sent = await update.message.reply_text(text, reply_markup=keyboard)
     track_message(update, context, sent.message_id)
     context.user_data["wizard_message_id"] = sent.message_id
+    await clear_previous(update, context, keep_id=sent.message_id)
 
 
 # ---- لوحة الأوامر السريعة -------------------------------------------------
@@ -629,10 +660,19 @@ async def ensure_quick_keyboard(update: Update, context: ContextTypes.DEFAULT_TY
     except Exception as error:  # pragma: no cover - يعتمد على الشبكة
         log.warning("تعذّر إرسال اللوحة السريعة: %s", error)
         return
+    old_keyboard = state.get("keyboard")
+    new_keyboard = getattr(sent, "message_id", None)
     state["keyboard_signature"] = signature
     # لا نتتبّعها ضمن messages حتى لا يحذفها تنظيف المحادثة.
-    state["keyboard"] = getattr(sent, "message_id", None)
+    state["keyboard"] = new_keyboard
     _save_chat_state(context, state)
+    if old_keyboard and old_keyboard != new_keyboard:
+        delete = getattr(context.bot, "delete_message", None)
+        if delete is not None:
+            try:
+                await delete(chat_id=chat_id, message_id=old_keyboard)
+            except Exception:
+                pass
 
 
 async def dispatch_action(
@@ -687,6 +727,10 @@ async def handle_keyboard(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         # أثناء التسجيل: لا شيء يُفتح من اللوحة، وتبقى الخطوة كما هي.
         return None
 
+    try:
+        track_message(update, context, getattr(update.message, "message_id", None))
+    except Exception:
+        pass
     state = await dispatch_action(update, context, action)
     # إن كانت اللوحة لم تُرسل بعد (بعد إعادة تشغيل البوت) نعيد إرسالها.
     await ensure_quick_keyboard(update, context)
@@ -711,6 +755,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     if current and current["banned"]:
         sent = await update.message.reply_text(tr(lang, "banned"))
         track_message(update, context, sent.message_id)
+        await clear_previous(update, context, keep_id=sent.message_id)
         return ConversationHandler.END
     if current and current["consent_at"] and store.is_authorized(user.id):
         await render(update, context, _menu_screen(update))
@@ -720,6 +765,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     sent = await update.message.reply_text(text, reply_markup=keyboard)
     track_message(update, context, sent.message_id)
     context.user_data["wizard_message_id"] = sent.message_id
+    await clear_previous(update, context, keep_id=sent.message_id)
     return START
 
 
@@ -874,7 +920,7 @@ async def return_to_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await ensure_quick_keyboard(update, context)
 
 
-# ---- القائمة والYgentry subsidiary ----------------------------------------
+# ---- القائمة والأوامر ------------------------------------------------------
 
 
 async def menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -1219,15 +1265,7 @@ async def save_description(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         + "\n"
         + _text(update, "photo_received"),
     )
-    # الصورة وصلت إلى اللوحة، فنحذفها من عند المستخدم كأنها لم تُرسل.
-    photo_message_id = context.user_data.pop("photo_message_id", None)
-    if photo_message_id:
-        try:
-            await context.bot.delete_message(
-                chat_id=update.effective_chat.id, message_id=photo_message_id
-            )
-        except Exception as error:  # pragma: no cover - يعتمد على الشبكة
-            log.warning("تعذّر حذف الصورة من المحادثة: %s", error)
+    context.user_data.pop("photo_message_id", None)
     await return_to_menu(update, context)
     return MENU
 
@@ -1463,6 +1501,12 @@ async def _run_command(context: ContextTypes.DEFAULT_TYPE, command: dict) -> Non
             store.mark_notification_sent(
                 notification_id, int(getattr(sent, "message_id", 0) or 0) or None
             )
+        try:
+            remember_chat_message(
+                int(user["telegram_id"]), int(getattr(sent, "message_id", 0) or 0) or None
+            )
+        except Exception:
+            pass
         if user.get("blocked_bot"):
             store.set_user_blocked(user["telegram_id"], False)
     elif action in {"notify_accepted", "notify_rejected"}:
