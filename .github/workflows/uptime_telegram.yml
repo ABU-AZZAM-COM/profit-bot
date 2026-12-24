@@ -1,0 +1,65 @@
+name: Uptime -> Telegram (profit-bot)
+
+# يفحص حالة مراقب profit-bot في UptimeRobot ويرسل تنبيهات تلغرام عند
+# التوقف/العودة مع مدة التوقف. يعمل بالكامل من GitHub Actions كل 5 دقائق،
+# أي باستقلال تام عن Render وعن جهاز Windows، تمامًا كآلية مشروع المخالفات.
+# تُحفظ حالة التنبيهات في فرع منفصل (uptime-state) حتى لا يُطلق أي commit
+# نشرًا جديدًا على Render (autoDeploy على main).
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "إرسال رسالة اختبار فقط (دون تعديل الحالة)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: uptime-telegram
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout alert state branch
+        uses: actions/checkout@v4
+        with:
+          ref: uptime-state
+          path: state
+
+      - name: Checkout repository code
+        uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: Check monitors and notify
+        env:
+          UPTIMEROBOT_API_KEY: ${{ secrets.UPTIMEROBOT_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          UPTIMEROBOT_MONITOR_ID: "805147519"
+          STATE_FILE: ${{ github.workspace }}/state/.github/uptime-state.json
+          TEST_MODE: ${{ inputs.test && '1' || '0' }}
+        run: python3 repo/scripts/uptime_telegram_alert.py
+
+      - name: Persist monitor state
+        if: ${{ inputs.test != true }}
+        working-directory: state
+        run: |
+          if [ -z "$(git status --porcelain .github/uptime-state.json)" ]; then
+            echo "لا تغيير في الحالة"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/uptime-state.json
+          git commit -m "chore(uptime): update alert state [skip render]"
+          git pull --rebase --autostash origin uptime-state
+          git push origin HEAD:uptime-state
