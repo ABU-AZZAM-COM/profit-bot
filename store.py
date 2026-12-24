@@ -709,6 +709,72 @@ def conversation_list(limit: int = 200, query: str = "") -> list[dict]:
     return items
 
 
+_CALLBACK_LABELS = {
+    "start": "ابدأ",
+    "agree": "موافق",
+    "menu": "القائمة",
+    "cancel": "إلغاء",
+    "act:upload": "إرسال صورة",
+    "act:caption": "وصف صورة",
+    "act:balance": "رصيدي",
+    "act:account": "حسابي",
+    "act:withdraw": "سحب",
+    "act:help": "مساعدة",
+    "act:change_wallet": "تغيير المحفظة",
+    "lang:ar": "العربية",
+    "lang:en": "English",
+    "wallet:paypal": "PayPal",
+    "wallet:shamcash": "شام كاش",
+    "wallet:google": "Google",
+    "gender:male": "رجل",
+    "gender:female": "أنثى",
+    "noop": "—",
+}
+_CALLBACK_PREFIXES = ("theme:", "cat:", "act:", "wallet:", "lang:", "gender:", "back:", "recheck:")
+
+
+def callback_label(data: str) -> str:
+    """ترجمة رمز الضغط الداخلي إلى اسم مفهوم يظهر في اللوحة."""
+    data = (data or "").strip()
+    if not data:
+        return "زر"
+    if data in _CALLBACK_LABELS:
+        return _CALLBACK_LABELS[data]
+    if data.startswith("theme:"):
+        key = data.split(":", 1)[1]
+        with connect() as connection:
+            row = connection.execute(
+                "SELECT theme_title, group_name FROM photo_categories WHERE theme_key = ? LIMIT 1",
+                (key,),
+            ).fetchone()
+        if row:
+            return row["theme_title"] or row["group_name"] or key
+        return key
+    if data.startswith("cat:"):
+        key = data.split(":", 1)[1]
+        with connect() as connection:
+            row = connection.execute(
+                "SELECT label_ar FROM photo_categories WHERE key = ?", (key,)
+            ).fetchone()
+        return row["label_ar"] if row else key
+    if data.startswith("back:"):
+        return "رجوع"
+    if data.startswith("recheck:"):
+        return "إعادة المراجعة"
+    return data
+
+
+def normalize_button_text(text: str) -> str:
+    """يحوّل النصوص القديمة مثل «زر: theme:markets» إلى «زر: أسواق وأشياء»."""
+    raw = (text or "").strip()
+    if not raw.startswith("زر:"):
+        return raw
+    data = raw[3:].strip()
+    if data in _CALLBACK_LABELS or any(data.startswith(p) for p in _CALLBACK_PREFIXES):
+        return "زر: " + callback_label(data)
+    return raw
+
+
 def conversation_timeline(telegram_id: int, limit: int = 300) -> list[dict]:
     """يدمج رسائل المستخدم الواردة والإشعارات الصادرة في خط زمني واحد."""
     with connect() as connection:
@@ -727,12 +793,15 @@ def conversation_timeline(telegram_id: int, limit: int = 300) -> list[dict]:
     items: list[dict] = []
     for row in incoming:
         item = dict(row)
+        incoming_text = item.get("text") or ""
+        if (item.get("kind") or "") == "button":
+            incoming_text = normalize_button_text(incoming_text)
         items.append(
             {
                 "direction": "in",
                 "id": item["id"],
                 "kind": item.get("kind") or item.get("media_type") or "text",
-                "text": item.get("text") or "",
+                "text": incoming_text,
                 "caption": item.get("caption") or "",
                 "media_type": item.get("media_type"),
                 "media_file_id": item.get("media_file_id"),

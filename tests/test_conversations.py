@@ -193,11 +193,43 @@ def test_silent_incoming_logger_records_text_photo_and_button_without_reply():
     timeline = client.get(f"/api/conversations/{uid}").json()["timeline"]
     buttons = [item for item in timeline if item["kind"] == "button"]
     assert buttons and buttons[0]["status"] == "read"
-    assert "زر: act:upload" in buttons[0]["text"]
+    assert "زر: إرسال صورة" in buttons[0]["text"]
 
     # الرسالة النصية وحدها بقيت غير مقروءة
     detail = client.get(f"/api/conversations/{uid}").json()
     assert detail["stats"]["unread_count"] == 2
+
+
+def test_button_press_stores_visible_label_and_normalizes_old_codes():
+    uid = _user(8205)
+    user = SimpleNamespace(
+        id=uid, is_bot=False, username="chat_user", first_name="Chat", last_name="User", full_name="Chat User"
+    )
+    chat = SimpleNamespace(id=uid)
+
+    class Button:
+        def __init__(self, text, callback_data):
+            self.text = text
+            self.callback_data = callback_data
+
+    markup = SimpleNamespace(
+        inline_keyboard=[[Button("💵 أسواق وأشياء", "theme:markets"), Button("↩️ القائمة", "menu")]]
+    )
+    message = SimpleNamespace(chat=chat, message_id=400, reply_markup=markup)
+    query = SimpleNamespace(id="cbq-label", from_user=user, data="theme:markets", message=message)
+    asyncio.run(bot_adapter.log_incoming_callback(SimpleNamespace(callback_query=query), SimpleNamespace(bot=None, user_data={})))
+
+    # رسالة قديمة محفوظة بالرمز الداخلي القديم يجب أن تُعرض باسم القسم
+    store.add_incoming_message(
+        telegram_id=uid, chat_id=str(uid), kind="button", text="زر: theme:markets",
+        message_ref="cb:old", auto_read=True,
+    )
+    timeline = client.get(f"/api/conversations/{uid}").json()["timeline"]
+    button_texts = [m["text"] for m in timeline if m["kind"] == "button"]
+    assert any("أسواق وأشياء" in text for text in button_texts)
+    assert all("theme:markets" not in text for text in button_texts)
+    assert store.callback_label("cat:nature_view")
+    assert store.callback_label("act:balance") == "رصيدي"
 
 
 def test_dashboard_page_has_conversations_tab_and_functions():

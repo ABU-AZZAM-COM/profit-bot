@@ -314,13 +314,25 @@ async def log_incoming_callback(update: Update, context: ContextTypes.DEFAULT_TY
         store.touch_user_activity(int(user.id), getattr(user, "username", None) or "", full_name)
         message = query.message
         chat_id = str(getattr(getattr(message, "chat", None), "id", "") or user.id)
+        label = store.callback_label(query.data or "")
+        markup = getattr(message, "reply_markup", None)
+        for row_buttons in (getattr(markup, "inline_keyboard", None) or []):
+            for button in row_buttons:
+                if getattr(button, "callback_data", None) == query.data:
+                    button_text = str(getattr(button, "text", "") or "").strip()
+                    if button_text:
+                        label = button_text
+                    break
+            else:
+                continue
+            break
         store.add_incoming_message(
             telegram_id=int(user.id),
             username=getattr(user, "username", "") or "",
             full_name=full_name,
             chat_id=chat_id,
             kind="button",
-            text=f"زر: {query.data or ''}"[:300],
+            text=f"زر: {label}"[:300],
             message_ref=f"cb:{query.id}",
             reply_to_ref=str(getattr(message, "message_id", "") or ""),
             auto_read=True,
