@@ -224,6 +224,17 @@ T: dict[str, dict[str, str]] = {
         "rejected": "تم رفض المهمة. يمكنك طلب «إعادة المراجعة» من «حسابي».",
         "rejected_reason": "تم رفض المهمة: {reason}. يمكنك طلب «إعادة المراجعة» من «حسابي».",
         "reopened": "أُعيدت المهمة للمراجعة.",
+        "balance_changed": (
+            "💰 تم تحديث رصيدك: {change}\n"
+            "الرصيد الحالي: {balance}$\n"
+            "السبب: {reason}"
+        ),
+        "no_reason": "تعديل من الإدارة",
+        "withdraw_paid": "✅ تم دفع طلب السحب #{id} بمبلغ {amount}$ إلى محفظتك.",
+        "withdraw_rejected": (
+            "↩️ تم رفض طلب السحب #{id} وأُعيد مبلغ {amount}$ إلى رصيدك.\n"
+            "رصيدك الحالي: {balance}$."
+        ),
         "withdraw_done": "تم تسجيل طلب السحب.",
         "min_withdraw": "الحد الأدنى للسحب {amount}$.",
         "no_balance": "رصيدك غير كافٍ.",
@@ -452,6 +463,17 @@ T: dict[str, dict[str, str]] = {
         "rejected": "Task rejected. You can request a 'Recheck' from My account.",
         "rejected_reason": "Task rejected: {reason}. You can request a 'Recheck' from My account.",
         "reopened": "Task reopened for review.",
+        "balance_changed": (
+            "💰 Your balance was updated: {change}\n"
+            "Current balance: {balance}$\n"
+            "Reason: {reason}"
+        ),
+        "no_reason": "Admin adjustment",
+        "withdraw_paid": "✅ Withdrawal #{id} of {amount}$ was paid to your wallet.",
+        "withdraw_rejected": (
+            "↩️ Withdrawal #{id} was rejected and {amount}$ was returned to your balance.\n"
+            "Current balance: {balance}$."
+        ),
         "withdraw_done": "Withdrawal request recorded.",
         "min_withdraw": "Minimum withdrawal is {amount}$.",
         "no_balance": "Insufficient balance.",

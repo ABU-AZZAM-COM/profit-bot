@@ -645,7 +645,7 @@ async function renderStock(){
             <button class="act ${s.active?'warn':'ok'}" onclick="toggleStock('${s.id}',${s.active?0:1})">${s.active?'تعطيل':'تفعيل'}</button>
             <button class="act danger" onclick="deleteStock('${s.id}')">حذف</button>
           </div>
-        </div></div>`).join('') : `<div class="empty">لا يوجد مخزون — ارفع صورة لبدء مهم�� «وصف صورة».</div>`);
+        </div></div>`).join('') : `<div class="empty">لا يوجد مخزون — ارفع صورة لبدء مهمة «وصف صورة».</div>`);
 }
 async function uploadStock(){
   const f = $('stockFile').files[0];
@@ -722,6 +722,7 @@ async function openUser(id, keepScroll){
         <input id="balReason-${id}" placeholder="السبب (مطلوب للخصم / الإضافة)" style="flex:1;min-width:180px">
         <button class="act ok" onclick="setBalance(${id},'set')">تعيين</button>
         <button class="act" onclick="setBalance(${id},'add')">إضافة</button>
+        <button class="act warn" onclick="setBalance(${id},'subtract')">خصم</button>
         <button class="act danger" onclick="setBalance(${id},'clear')">تصفير الرصيد</button>
       </div>
       <div class="line1" style="margin-top:8px">
@@ -739,6 +740,27 @@ async function openUser(id, keepScroll){
         <details><summary>سجل السحوبات (${detail.withdrawals.length})</summary><ul>${wd||'<li>لا يوجد</li>'}</ul></details>
       </div>
     </div>`;
+}
+async function setBalance(id, mode){
+  const amountInput = document.getElementById('balAmount-'+id);
+  const reasonInput = document.getElementById('balReason-'+id);
+  const reason = (reasonInput ? reasonInput.value : '').trim();
+  if(mode === 'clear'){
+    if(!confirm('تصفير رصيد المستخدم بالكامل؟')) return;
+  } else {
+    const amount = parseFloat(amountInput ? amountInput.value : '0');
+    if(isNaN(amount) || amount <= 0) return toast('أدخل مبلغاً صحيحاً أكبر من صفر','err');
+    if(!reason) return toast('اكتب سبب العملية أولاً','err');
+  }
+  const payload = {mode, reason};
+  if(mode !== 'clear'){
+    payload.amount = Math.round(parseFloat(amountInput.value) * 100);
+  }
+  try{
+    const r = await api('/api/users/'+id+'/balance',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    toast(r.notified ? 'تم تعديل الرصيد وإرسال إشعار للمستخدم ✓' : 'تم تعديل الرصيد', 'ok');
+    load();
+  }catch(e){}
 }
 async function notifyUser(id){
   const text = prompt('اكتب نص الإشعار للمستخدم ' + id + ':');
@@ -1512,27 +1534,54 @@ def user_ledger_csv(telegram_id: int, limit: int = Query(5000, ge=1, le=10000)):
 
 @app.patch("/api/users/{telegram_id}/balance")
 def user_balance(telegram_id: int, body: dict) -> dict:
-    """تعديل الرصيد: تعيين / إضافة / تصفير — مع تسجيل السبب."""
+    """تعديل الرصيد: تعيين / إضافة / خصم / تصفير — مع تسجيل السبب وإشعار المستخدم."""
     mode = str(body.get("mode", "add"))
     reason = str(body.get("reason", "")).strip()
     try:
         amount = int(body.get("amount", 0))
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail="قيمة المبلغ غير صحيحة")
+    before = store.get_user(telegram_id)
+    if not before:
+        raise HTTPException(status_code=404, detail="المستخدم غير موجود")
     if mode == "set":
+        if amount < 0:
+            raise HTTPException(status_code=400, detail="المبلغ لا يمكن أن يكون سالباً")
         user = store.set_balance(telegram_id, amount, reason)
     elif mode == "clear":
         user = store.clear_balance(telegram_id, reason or "تصفير الرصيد")
+    elif mode in ("add", "subtract", "deduct"):
+        delta = abs(amount) if mode == "add" else -abs(amount)
+        user = store.adjust_balance(telegram_id, delta, reason)
     else:
-        user = store.adjust_balance(telegram_id, amount, reason)
+        raise HTTPException(status_code=400, detail="نمط تعديل غير معروف")
     if not user:
         raise HTTPException(status_code=404, detail="المستخدم غير موجود")
+    difference = int(user["balance_cents"]) - int(before["balance_cents"])
+    notified = False
+    if difference:
+        from i18n import T, lang_of
+
+        language = lang_of(user.get("language"))
+        text = T[language]["balance_changed"].format(
+            change=f"{difference / 100:+.2f}$",
+            balance=f"{user['balance_cents'] / 100:.2f}",
+            reason=reason or T[language]["no_reason"],
+        )
+        store.add_command(None, "bot", "notify", {"user_id": telegram_id, "text": text})
+        notified = True
     store.add_admin_action(
         "تعديل رصيد",
         str(telegram_id),
         f"{mode} — {amount / 100:.2f}$ — {reason or 'بدون سبب'}",
     )
-    return {"ok": True, "balance_cents": user["balance_cents"], "logs": store.balance_logs(telegram_id)}
+    return {
+        "ok": True,
+        "balance_cents": user["balance_cents"],
+        "difference_cents": difference,
+        "notified": notified,
+        "logs": store.balance_logs(telegram_id),
+    }
 
 
 @app.get("/api/stock")
@@ -1713,15 +1762,39 @@ def withdrawals() -> dict:
 def withdrawal_status(withdrawal_id: int, status: str = "paid") -> dict:
     if status not in {"paid", "rejected"}:
         raise HTTPException(status_code=400, detail="حالة غير معروفة")
+    existing = next(
+        (item for item in store.list_withdrawals(limit=500) if int(item["id"]) == withdrawal_id),
+        None,
+    )
     result = store.set_withdrawal_status(withdrawal_id, status)
     if not result:
         raise HTTPException(status_code=404, detail="طلب السحب غير موجود")
+    notified = False
+    if existing and existing.get("status") == "requested":
+        from i18n import T, lang_of
+
+        user = store.get_user(int(result["user_id"]))
+        if user:
+            language = lang_of(user.get("language"))
+            amount = f"{int(result['amount_cents']) / 100:.2f}"
+            if status == "paid":
+                text = T[language]["withdraw_paid"].format(id=withdrawal_id, amount=amount)
+            else:
+                text = T[language]["withdraw_rejected"].format(
+                    id=withdrawal_id,
+                    amount=amount,
+                    balance=f"{int(user['balance_cents']) / 100:.2f}",
+                )
+            store.add_command(
+                None, "bot", "notify", {"user_id": int(result["user_id"]), "text": text}
+            )
+            notified = True
     store.add_admin_action(
         "سحب",
         str(withdrawal_id),
         f"{status} — مستخدم {result['user_id']} — {result['amount_cents'] / 100:.2f}$",
     )
-    return {"ok": True}
+    return {"ok": True, "notified": notified}
 
 
 app.mount("/media", StaticFiles(directory=str(store.MEDIA_DIR)), name="media")
