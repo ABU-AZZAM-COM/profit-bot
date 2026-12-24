@@ -22,6 +22,7 @@ _TABLES = (
     "access_codes",
     "chat_state",
     "admin_actions",
+    "notifications",
 )
 
 

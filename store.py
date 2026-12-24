@@ -65,6 +65,51 @@ def init() -> None:
             )
             """
         )
+        # ترقية جدول الرسائل: التقاط صامت لكل ما يرسله المستخدم للبوت.
+        message_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(messages)").fetchall()
+        }
+        for column, definition in (
+            ("telegram_id", "INTEGER"),
+            ("username", "TEXT"),
+            ("full_name", "TEXT"),
+            ("kind", "TEXT"),
+            ("caption", "TEXT"),
+            ("file_name", "TEXT"),
+            ("file_size", "INTEGER NOT NULL DEFAULT 0"),
+            ("admin_read_at", "TEXT"),
+            ("reply_to_ref", "TEXT"),
+        ):
+            if column not in message_columns:
+                connection.execute(f"ALTER TABLE messages ADD COLUMN {column} {definition}")
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_messages_direct "
+            "ON messages(telegram_id, created_at)"
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS notifications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'manual',
+                text TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'queued',
+                error TEXT,
+                command_id INTEGER,
+                telegram_message_id INTEGER,
+                reply_to_message_id INTEGER,
+                reply_to_ref TEXT,
+                created_at TEXT NOT NULL,
+                sent_at TEXT,
+                seen_at TEXT
+            )
+            """
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_notifications_user "
+            "ON notifications(user_id, created_at)"
+        )
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS commands (
@@ -105,6 +150,13 @@ def init() -> None:
         }
         if "image_consent_at" not in columns:
             connection.execute("ALTER TABLE users ADD COLUMN image_consent_at TEXT")
+        for column, definition in (
+            ("full_name", "TEXT"),
+            ("last_seen_at", "TEXT"),
+            ("blocked_bot", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if column not in columns:
+                connection.execute(f"ALTER TABLE users ADD COLUMN {column} {definition}")
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS access_codes (
@@ -321,6 +373,15 @@ def add_message(
     media_type: str | None = None,
     media_file_id: str | None = None,
     message_ref: str = "",
+    telegram_id: int | None = None,
+    username: str = "",
+    full_name: str = "",
+    kind: str = "",
+    caption: str = "",
+    file_name: str = "",
+    file_size: int = 0,
+    admin_read_at: str | None = None,
+    reply_to_ref: str = "",
 ) -> str:
     message_id = uuid.uuid4().hex
     with connect() as connection:
@@ -328,15 +389,383 @@ def add_message(
             """
             INSERT INTO messages
             (id, source, chat_id, chat_title, sender, text, media_type,
-             media_file_id, message_ref, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             media_file_id, message_ref, created_at, telegram_id, username,
+             full_name, kind, caption, file_name, file_size, admin_read_at, reply_to_ref)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 message_id, source, str(chat_id), chat_title, sender, text,
                 media_type, media_file_id, str(message_ref), _now(),
+                telegram_id, username, full_name, kind, caption, file_name,
+                int(file_size or 0), admin_read_at, reply_to_ref,
             ),
         )
     return message_id
+
+
+def add_incoming_message(
+    *,
+    telegram_id: int,
+    chat_id: str,
+    text: str = "",
+    caption: str = "",
+    kind: str = "text",
+    media_type: str | None = None,
+    media_file_id: str | None = None,
+    message_ref: str = "",
+    username: str = "",
+    full_name: str = "",
+    chat_title: str = "",
+    file_name: str = "",
+    file_size: int = 0,
+    reply_to_ref: str = "",
+    auto_read: bool = False,
+) -> tuple[str, bool]:
+    """يسجّل رسالة واردة من مستخدم البوت بصمت؛ يعيد (المعرّف، هل أُضيفت الآن).
+
+    التكرار يُمنع عبر (المستخدم، معرّف رسالة تيليجرام) حتى لا تتضاعف عند إعادة المعالجة.
+    """
+    ref = str(message_ref or "")
+    now = _now()
+    read_at = now if auto_read else None
+    with connect() as connection:
+        if ref:
+            existing = connection.execute(
+                """
+                SELECT id FROM messages
+                WHERE source = 'direct' AND telegram_id = ? AND message_ref = ?
+                LIMIT 1
+                """,
+                (int(telegram_id), ref),
+            ).fetchone()
+            if existing:
+                return existing["id"], False
+        message_id = uuid.uuid4().hex
+        connection.execute(
+            """
+            INSERT INTO messages
+            (id, source, chat_id, chat_title, sender, text, media_type,
+             media_file_id, message_ref, status, created_at, telegram_id, username,
+             full_name, kind, caption, file_name, file_size, admin_read_at, reply_to_ref)
+            VALUES (?, 'direct', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                message_id, str(chat_id or telegram_id), chat_title, full_name or username,
+                text or caption, media_type, media_file_id, ref,
+                "read" if auto_read else "new", now, int(telegram_id), username,
+                full_name, kind or (media_type or "text"), caption, file_name,
+                int(file_size or 0), read_at, reply_to_ref,
+            ),
+        )
+    _backup_hook("incoming_message")
+    return message_id, True
+
+
+def touch_user_activity(
+    telegram_id: int,
+    username: str | None = None,
+    full_name: str | None = None,
+) -> None:
+    """يحدّث آخر نشاط للمستخدم ويعلّم الإشعارات السابقة كمشاهَدة (عند أي تفاعل لاحق)."""
+    now = _now()
+    with connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO users (telegram_id, username, full_name, created_at, last_seen_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(telegram_id) DO UPDATE SET
+                username = COALESCE(NULLIF(excluded.username, ''), users.username),
+                full_name = COALESCE(NULLIF(excluded.full_name, ''), users.full_name),
+                last_seen_at = excluded.last_seen_at
+            """,
+            (int(telegram_id), (username or "")[:120], (full_name or "")[:180], now, now),
+        )
+        connection.execute(
+            """
+            UPDATE notifications
+            SET seen_at = ?
+            WHERE user_id = ? AND status = 'sent' AND seen_at IS NULL
+            """,
+            (now, int(telegram_id)),
+        )
+    _backup_hook("user_activity")
+
+
+def set_user_blocked(telegram_id: int, blocked: bool) -> None:
+    with connect() as connection:
+        connection.execute(
+            "UPDATE users SET blocked_bot = ? WHERE telegram_id = ?",
+            (1 if blocked else 0, int(telegram_id)),
+        )
+
+
+def mark_conversation_read(telegram_id: int) -> int:
+    """تحديد رسائل المستخدم كمقروءة في اللوحة فقط دون أي إشعار للمستخدم."""
+    now = _now()
+    with connect() as connection:
+        cursor = connection.execute(
+            """
+            UPDATE messages
+            SET admin_read_at = ?, status = 'read'
+            WHERE source = 'direct' AND telegram_id = ? AND admin_read_at IS NULL
+            """,
+            (now, int(telegram_id)),
+        )
+    return int(cursor.rowcount or 0)
+
+
+# ---- الإشعارات الصادرة وتتبّع التسليم والمشاهدة ----------------------------
+
+
+def create_notification(
+    user_id: int,
+    kind: str,
+    text: str,
+    reply_to_message_id: int | None = None,
+    reply_to_ref: str = "",
+) -> int:
+    with connect() as connection:
+        cursor = connection.execute(
+            """
+            INSERT INTO notifications
+            (user_id, kind, text, status, reply_to_message_id, reply_to_ref, created_at)
+            VALUES (?, ?, ?, 'queued', ?, ?, ?)
+            """,
+            (
+                int(user_id), kind[:40], text[:4096],
+                int(reply_to_message_id) if reply_to_message_id else None,
+                str(reply_to_ref or ""), _now(),
+            ),
+        )
+        notification_id = int(cursor.lastrowid)
+    _backup_hook("notification_queued")
+    return notification_id
+
+
+def link_notification_command(notification_id: int, command_id: int) -> None:
+    with connect() as connection:
+        connection.execute(
+            "UPDATE notifications SET command_id = ? WHERE id = ?",
+            (int(command_id), int(notification_id)),
+        )
+
+
+def mark_notification_sent(notification_id: int, telegram_message_id: int | None = None) -> None:
+    with connect() as connection:
+        connection.execute(
+            """
+            UPDATE notifications
+            SET status = 'sent', error = NULL, sent_at = ?, telegram_message_id = ?,
+                seen_at = NULL
+            WHERE id = ?
+            """,
+            (_now(), telegram_message_id, int(notification_id)),
+        )
+    _backup_hook("notification_sent")
+
+
+def mark_notification_failed(notification_id: int, error: str) -> None:
+    with connect() as connection:
+        connection.execute(
+            "UPDATE notifications SET status = 'failed', error = ? WHERE id = ?",
+            (str(error)[:400], int(notification_id)),
+        )
+    _backup_hook("notification_failed")
+
+
+def list_notifications(
+    limit: int = 200, user_id: int | None = None, status: str | None = None
+) -> list[dict]:
+    clauses = []
+    params: list = []
+    if user_id is not None:
+        clauses.append("user_id = ?")
+        params.append(int(user_id))
+    if status:
+        clauses.append("status = ?")
+        params.append(status)
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    params.append(int(limit))
+    with connect() as connection:
+        rows = connection.execute(
+            f"SELECT * FROM notifications {where} ORDER BY id DESC LIMIT ?", params
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_notification(notification_id: int) -> dict | None:
+    with connect() as connection:
+        row = connection.execute(
+            "SELECT * FROM notifications WHERE id = ?", (int(notification_id),)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def conversation_list(limit: int = 200, query: str = "") -> list[dict]:
+    """قائمة محادثات المستخدمين مع آخر رسالة وعدد غير المقروء/الفاشل."""
+    with connect() as connection:
+        rows = connection.execute(
+            """
+            SELECT u.telegram_id, u.username, u.full_name, u.language, u.balance_cents,
+                   u.banned, u.blocked_bot, u.created_at, u.last_seen_at,
+                   (SELECT COUNT(*) FROM messages m
+                     WHERE m.source = 'direct' AND m.telegram_id = u.telegram_id
+                       AND m.admin_read_at IS NULL) AS unread_count,
+                   (SELECT COUNT(*) FROM notifications n
+                     WHERE n.user_id = u.telegram_id AND n.status = 'failed') AS failed_notifications,
+                   (SELECT COUNT(*) FROM notifications n
+                     WHERE n.user_id = u.telegram_id AND n.status = 'sent'
+                       AND n.seen_at IS NULL) AS unseen_notifications,
+                   (SELECT COUNT(*) FROM notifications n
+                     WHERE n.user_id = u.telegram_id AND n.status = 'queued') AS queued_notifications,
+                   (SELECT MAX(m.created_at) FROM messages m
+                     WHERE m.source = 'direct' AND m.telegram_id = u.telegram_id) AS last_in_at,
+                   (SELECT MAX(n.created_at) FROM notifications n
+                     WHERE n.user_id = u.telegram_id) AS last_out_at,
+                   (SELECT m.text FROM messages m
+                     WHERE m.source = 'direct' AND m.telegram_id = u.telegram_id
+                     ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS last_in_text,
+                   (SELECT m.kind FROM messages m
+                     WHERE m.source = 'direct' AND m.telegram_id = u.telegram_id
+                     ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS last_in_kind,
+                   (SELECT n.text FROM notifications n
+                     WHERE n.user_id = u.telegram_id
+                     ORDER BY n.created_at DESC, n.id DESC LIMIT 1) AS last_out_text
+            FROM users u
+            WHERE u.telegram_id IN (
+                SELECT telegram_id FROM messages WHERE source = 'direct' AND telegram_id IS NOT NULL
+                UNION
+                SELECT user_id FROM notifications
+            )
+            ORDER BY COALESCE(last_in_at, last_out_at, u.created_at) DESC
+            LIMIT ?
+            """,
+            (int(limit),),
+        ).fetchall()
+    items = [dict(row) for row in rows]
+    needle = query.strip().lower()
+    if needle:
+        items = [
+            item
+            for item in items
+            if needle in str(item.get("telegram_id", ""))
+            or needle in str(item.get("username") or "").lower()
+            or needle in str(item.get("full_name") or "").lower()
+            or needle in str(item.get("last_in_text") or "").lower()
+            or needle in str(item.get("last_out_text") or "").lower()
+        ]
+    return items
+
+
+def conversation_timeline(telegram_id: int, limit: int = 300) -> list[dict]:
+    """يدمج رسائل المستخدم الواردة والإشعارات الصادرة في خط زمني واحد."""
+    with connect() as connection:
+        incoming = connection.execute(
+            """
+            SELECT * FROM messages
+            WHERE source = 'direct' AND telegram_id = ?
+            ORDER BY created_at DESC, rowid DESC LIMIT ?
+            """,
+            (int(telegram_id), int(limit)),
+        ).fetchall()
+        outgoing = connection.execute(
+            "SELECT * FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+            (int(telegram_id), int(limit)),
+        ).fetchall()
+    items: list[dict] = []
+    for row in incoming:
+        item = dict(row)
+        items.append(
+            {
+                "direction": "in",
+                "id": item["id"],
+                "kind": item.get("kind") or item.get("media_type") or "text",
+                "text": item.get("text") or "",
+                "caption": item.get("caption") or "",
+                "media_type": item.get("media_type"),
+                "media_file_id": item.get("media_file_id"),
+                "media_path": item.get("media_path"),
+                "file_name": item.get("file_name") or "",
+                "file_size": int(item.get("file_size") or 0),
+                "created_at": item.get("created_at") or "",
+                "status": "read" if item.get("admin_read_at") else "unread",
+                "admin_read_at": item.get("admin_read_at"),
+                "telegram_message_id": item.get("message_ref"),
+                "reply_to_ref": item.get("reply_to_ref") or "",
+                "username": item.get("username") or "",
+                "full_name": item.get("full_name") or "",
+                "_order": (item.get("created_at") or "", 0),
+            }
+        )
+    for row in outgoing:
+        item = dict(row)
+        items.append(
+            {
+                "direction": "out",
+                "id": f"n{item['id']}",
+                "notification_id": item["id"],
+                "kind": item.get("kind") or "manual",
+                "text": item.get("text") or "",
+                "caption": "",
+                "media_type": None,
+                "media_file_id": None,
+                "media_path": None,
+                "file_name": "",
+                "file_size": 0,
+                "created_at": item.get("created_at") or "",
+                "status": item.get("status") or "queued",
+                "error": item.get("error"),
+                "sent_at": item.get("sent_at"),
+                "seen_at": item.get("seen_at"),
+                "telegram_message_id": item.get("telegram_message_id"),
+                "reply_to_message_id": item.get("reply_to_message_id"),
+                "reply_to_ref": item.get("reply_to_ref") or "",
+                "_order": (item.get("created_at") or "", 1),
+            }
+        )
+    items.sort(key=lambda entry: entry["_order"])
+    for entry in items:
+        entry.pop("_order", None)
+    return items[-int(limit):]
+
+
+def conversation_stats(telegram_id: int) -> dict:
+    with connect() as connection:
+        incoming_total = connection.execute(
+            "SELECT COUNT(*) FROM messages WHERE source = 'direct' AND telegram_id = ?",
+            (int(telegram_id),),
+        ).fetchone()[0]
+        unread = connection.execute(
+            """
+            SELECT COUNT(*) FROM messages
+            WHERE source = 'direct' AND telegram_id = ? AND admin_read_at IS NULL
+            """,
+            (int(telegram_id),),
+        ).fetchone()[0]
+        notifications = {
+            row["status"]: row["count"]
+            for row in connection.execute(
+                "SELECT status, COUNT(*) AS count FROM notifications WHERE user_id = ? GROUP BY status",
+                (int(telegram_id),),
+            ).fetchall()
+        }
+        seen = connection.execute(
+            "SELECT COUNT(*) FROM notifications WHERE user_id = ? AND status = 'sent' AND seen_at IS NOT NULL",
+            (int(telegram_id),),
+        ).fetchone()[0]
+        unseen = connection.execute(
+            "SELECT COUNT(*) FROM notifications WHERE user_id = ? AND status = 'sent' AND seen_at IS NULL",
+            (int(telegram_id),),
+        ).fetchone()[0]
+    return {
+        "messages_total": int(incoming_total),
+        "unread_count": int(unread),
+        "notifications_queued": int(notifications.get("queued", 0)),
+        "notifications_sent": int(notifications.get("sent", 0)),
+        "notifications_failed": int(notifications.get("failed", 0)),
+        "notifications_seen": int(seen),
+        "notifications_unseen": int(unseen),
+    }
 
 
 def list_messages(limit: int = 50, status: str | None = None) -> list[dict]:

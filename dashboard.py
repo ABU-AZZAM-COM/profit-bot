@@ -295,7 +295,31 @@ PAGE = r"""<!doctype html>
   .backup-box .kv{display:flex;justify-content:space-between;gap:10px;border-bottom:1px dashed var(--line);padding:5px 0;font-size:13px}
   .backup-box .kv b{font-weight:600}
   textarea{resize:vertical}
+  .chat-toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+  .chat-toolbar input{flex:1;min-width:200px}
+  .chat-layout{display:grid;grid-template-columns:300px minmax(0,1fr);gap:12px;align-items:start}
+  .chat-list{display:grid;gap:8px;max-height:75vh;overflow:auto;padding-inline-end:2px}
+  .chat-item{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px;cursor:pointer;transition:.15s}
+  .chat-item:hover{border-color:#3b4c72}
+  .chat-item.active{border-color:var(--brand);background:#16233d}
+  .chat-panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:12px;display:flex;flex-direction:column;gap:10px;min-width:0}
+  .chat-head{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:flex-start}
+  .profile-box{background:#0f182b;border:1px dashed var(--line);border-radius:10px;padding:8px 10px}
+  .profile-box summary{cursor:pointer;font-weight:600;font-size:13px}
+  .profile-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:4px 14px;margin-top:8px}
+  .bubble{max-width:78%;border-radius:14px;padding:9px 12px;margin:6px 0;border:1px solid var(--line);word-break:break-word}
+  .bubble.in{background:#16233d;margin-inline-end:auto}
+  .bubble.out{background:#0f2a1a;border-color:#14532d;margin-inline-start:auto}
+  .bubble-head{display:flex;justify-content:space-between;gap:10px;font-size:11.5px;color:var(--muted);margin-bottom:3px}
+  .bubble-foot{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:5px}
+  .chat-timeline{max-height:52vh;overflow:auto;padding:8px;border:1px solid var(--line);border-radius:10px;background:#0b1323;display:flex;flex-direction:column}
+  .reply-quote{display:flex;justify-content:space-between;align-items:center;gap:8px;background:#111f3d;border:1px solid #1e3a8a;border-radius:9px;padding:6px 10px;font-size:12.5px}
+  .chat-compose textarea{width:100%;margin-top:6px}
   @media (max-width:760px){
+    .chat-layout{grid-template-columns:1fr}
+    .chat-list{max-height:240px}
+    .bubble{max-width:92%}
+    .chat-timeline{max-height:45vh}
     header{padding:11px 13px;gap:8px}
     .brand{font-size:16px}
     .brand span.logo{width:30px;height:30px;font-size:16px}
@@ -330,6 +354,7 @@ PAGE = r"""<!doctype html>
   <section class="stats" id="stats"></section>
   <nav class="tabs" id="tabs">
     <button data-tab="tasks" class="active">المهام</button>
+    <button data-tab="chats">المحادثات</button>
     <button data-tab="inbox">الوارد</button>
     <button data-tab="stock">مخزون الصور</button>
     <button data-tab="withdrawals">السحوبات</button>
@@ -341,6 +366,7 @@ PAGE = r"""<!doctype html>
   </nav>
 
   <div id="tasks" class="tab"></div>
+  <div id="chats" class="tab hidden"></div>
   <div id="inbox" class="tab hidden"></div>
   <div id="stock" class="tab hidden"></div>
   <div id="withdrawals" class="tab hidden"></div>
@@ -354,7 +380,7 @@ PAGE = r"""<!doctype html>
 
 <script>
 const $ = id => document.getElementById(id);
-const state = {tab:'tasks', status:'pending', category:'', query:'', selected:new Set()};
+const state = {tab:'tasks', status:'pending', category:'', query:'', selected:new Set(), chatUser:null, replyTo:null, chatSearch:''};
 let WRONG_CATEGORY_REASON = 'ليست ضمن القسم المخصص';
 let WRONG_CATEGORY_PENALTY = 2000;
 let POINTS_PER_DOLLAR = 45;
@@ -427,6 +453,7 @@ async function load(){
 
 async function renderTab(){
   if(state.tab==='tasks') return renderTasks();
+  if(state.tab==='chats') return renderChats();
   if(state.tab==='inbox') return renderInbox();
   if(state.tab==='stock') return renderStock();
   if(state.tab==='withdrawals') return renderWithdrawals();
@@ -600,7 +627,7 @@ async function renderInbox(){
       : (x.media_type ? `<span class="badge">مرفق بانتظار الحفظ</span>` : '');
     return `<div class="card">
       <div class="meta"><code>${esc(x.id.slice(0,8))}</code>
-        <span class="badge">${x.source==='bot'?'بوت':'حساب شخصي'}</span>
+        <span class="badge">${x.source==='bot'?'بوت':(x.source==='direct'?('مستخدم · '+esc(x.kind||'رسالة')+(x.admin_read_at?'':' · جديدة')):'حساب شخصي')}</span>
         ${esc(x.chat_title)} ${esc(x.sender)} — ${esc(x.created_at)}</div>
       <div class="desc">${esc(x.text)}</div>${media}
       <div class="row">
@@ -692,6 +719,7 @@ async function renderUsers(){
         إحالات: ${u.referral_count} — طلبات سحب: ${u.withdrawal_requests||0}</div>
       <div class="row">
         <button class="act" onclick="openUser(${u.telegram_id})">تفاصيل</button>
+        <button class="act ok" onclick="openChat(${u.telegram_id})">المحادثة</button>
         <button class="act ${u.banned?'ok':'danger'}" onclick="toggleBan(${u.telegram_id},${u.banned?0:1})">${u.banned?'إلغاء الحظر':'حظر'}</button>
         <a class="act ghost" href="/api/users/${u.telegram_id}/ledger.csv" target="_blank">كشف CSV</a>
       </div>
@@ -858,6 +886,166 @@ async function deleteCategory(key){
 }
 
 /* ------------------------------------------------------------ مركز القيادة */
+/* ------------------------------------------------------------ المحادثات */
+const KIND_LABELS = {text:'نص',photo:'صورة',video:'فيديو',document:'ملف',voice:'رسالة صوتية',audio:'صوت',sticker:'ملصق',animation:'صورة متحركة',video_note:'فيديو دائري',location:'موقع',contact:'جهة اتصال',poll:'استطلاع',button:'زر',other:'أخرى',reply:'رد مباشر',balance:'رصيد',withdrawal:'سحب',task:'مهمة',broadcast:'إشعار جماعي',direct:'إشعار',manual:'إشعار'};
+function kindLabel(k){ return KIND_LABELS[k]||k||'—'; }
+function fmtTime(s){
+  if(!s) return '';
+  try{ return new Date(s).toLocaleString('ar-EG',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}); }
+  catch(e){ return s; }
+}
+function fmtBytes(n){
+  n=Number(n||0); if(!n) return '';
+  if(n<1024) return n+' B';
+  if(n<1024*1024) return (n/1024).toFixed(1)+' KB';
+  return (n/1024/1024).toFixed(1)+' MB';
+}
+function outStatus(m){
+  if(m.status==='queued') return '<span class="badge warn">⏳ قيد الإرسال</span>';
+  if(m.status==='failed') return '<span class="badge danger" title="'+esc(m.error||'')+'">✗ لم تصل</span>'+(m.error?'<div class="meta" style="color:#fca5a5;margin:4px 0 0">'+esc(m.error)+'</div>':'');
+  if(m.seen_at) return '<span class="badge ok" title="'+esc(fmtTime(m.seen_at))+'">👁 شوهدت</span>';
+  return '<span class="badge info" title="يُعلَم عند أول نشاط لاحق للمستخدم">✓ وصلت — لم يُشاهد بعد</span>';
+}
+function mediaHtml(m){
+  if(!m.media_path){
+    if(!m.media_type) return '';
+    return '<div class="meta">📎 '+kindLabel(m.media_type)+(m.file_name?' — '+esc(m.file_name):'')+(m.file_size?' ('+fmtBytes(m.file_size)+')':'')+'</div>';
+  }
+  const clean=String(m.media_path).replace(/\\/g,'/').replace(/^\/+/,'');
+  const url='/media/'+clean.split('/').map(encodeURIComponent).join('/');
+  const isImage=['photo','sticker','animation','video_note'].includes(m.media_type) || /\.(png|jpe?g|webp|gif)$/i.test(clean);
+  if(isImage) return '<a href="'+url+'" target="_blank"><img src="'+url+'" style="max-width:240px;max-height:220px;border-radius:10px;display:block;margin:6px 0" loading="lazy"></a>';
+  return '<a class="act ghost" href="'+url+'" target="_blank">📎 '+esc(m.file_name||kindLabel(m.media_type))+'</a>';
+}
+function bubbleHtml(m){
+  const inb = m.direction==='in';
+  const text = (m.text||'').trim();
+  const caption = (m.caption||'').trim();
+  const quoteLine = m.reply_to_ref ? '<div class="meta">↩️ رداً على رسالة سابقة</div>' : '';
+  const body = inb
+    ? mediaHtml(m)+(text?'<div class="desc">'+esc(text)+'</div>':'')+(caption && caption!==text?'<div class="meta">'+esc(caption)+'</div>':'')
+    : '<div class="meta"><span class="badge info">'+esc(kindLabel(m.kind))+'</span></div><div class="desc">'+esc(text)+'</div>';
+  const status = inb
+    ? '<span class="badge '+(m.status==='unread'?'warn':'')+'">'+(m.status==='unread'?'جديدة (غير مقروءة)':'مقروءة')+'</span>'
+    : outStatus(m);
+  const preview = encodeURIComponent(((text||caption||kindLabel(m.kind))||'').slice(0,70));
+  const quoteBtn = inb && m.telegram_message_id
+    ? '<button class="act ghost" style="padding:4px 10px;font-size:12px" onclick="setReplyTo(\''+esc(m.id)+'\',\''+preview+'\')">رد على هذه الرسالة</button>'
+    : '';
+  return '<div class="bubble '+(inb?'in':'out')+'" data-id="'+esc(m.id)+'">'
+    +'<div class="bubble-head"><span>'+(inb?'👤 المستخدم':'🤖 البوت')+'</span><span class="meta" style="margin:0">'+esc(fmtTime(m.created_at))+'</span></div>'
+    +quoteLine+body
+    +'<div class="bubble-foot">'+status+' '+quoteBtn+'</div></div>';
+}
+function profileHtml(p){
+  const row=(k,v)=>'<div class="kv"><span>'+k+'</span><b>'+v+'</b></div>';
+  return '<div class="profile-grid">'
+    +row('المعرّف','<code>'+esc(p.telegram_id)+'</code>')
+    +row('الاسم',esc(p.full_name||p.username||'—'))
+    +row('اسم المستخدم',p.username?'@'+esc(p.username):'—')
+    +row('اللغة',p.language==='en'?'English':'العربية')
+    +row('الرصيد','<b>'+((p.balance_cents||0)/100).toFixed(2)+'$</b>')
+    +row('النقاط',String(p.points||0))
+    +row('المهام','مقبولة '+(p.tasks_accepted||0)+' · مرفوضة '+(p.tasks_rejected||0)+' · معلّقة '+(p.tasks_pending||0))
+    +row('المحفظة',esc(p.wallet_type||'—'))
+    +(p.wallet_address?row('عنوان المحفظة','<code>'+esc(p.wallet_address)+'</code>'):'')
+    +row('الإحالات',String(p.referral_count||0)+(p.referred_by?' (بدعوة '+esc(p.referred_by)+')':''))
+    +row('السحوبات',(p.withdrawal_requests||0)+' طلب · '+((p.withdrawn_cents||0)/100).toFixed(2)+'$')
+    +row('الجنس',p.gender==='female'?'أنثى':(p.gender==='male'?'ذكر':'—'))
+    +row('أنشئ في',esc(fmtTime(p.created_at)))
+    +row('آخر نشاط',esc(fmtTime(p.last_seen_at)||'—'))
+    +row('الموافقة على الشروط',p.consent_at?esc(fmtTime(p.consent_at)):'لم يكتمل')
+    +row('موافقة الصور',p.image_consent_at?esc(fmtTime(p.image_consent_at)):'—')
+    +row('الحالة',p.banned?'<span class="badge danger">محظور</span>':(p.blocked_bot?'<span class="badge warn">لم تصل الرسالة (حظر البوت أو لم يبدأ المحادثة)</span>':'<span class="badge ok">نشط</span>'))
+    +row('الرسائل الواردة',(p.messages_total||0)+' · غير مقروءة '+(p.unread_count||0))
+    +row('الإشعارات','وصلت '+(p.notifications_sent||0)+' · فشلت '+(p.notifications_failed||0)+' · شوهدت '+(p.notifications_seen||0)+' · بانتظار '+(p.notifications_queued||0))
+    +'</div>';
+}
+let _chatReadInFlight = false;
+async function renderChats(){
+  const search = state.chatSearch ? '?q='+encodeURIComponent(state.chatSearch) : '';
+  const data = await api('/api/conversations'+search);
+  const selected = state.chatUser;
+  let detail = null;
+  if(selected) detail = await api('/api/conversations/'+selected);
+  const sig = JSON.stringify([search, selected, data.items.map(c=>[c.telegram_id,c.unread_count,c.last_in_at,c.last_out_at,c.failed_notifications,c.last_in_text,c.last_out_text,c.blocked_bot]), detail?detail.timeline.map(m=>[m.id,m.status,m.seen_at,m.error]):null]);
+  if(!changed('chats',sig)) return;
+  if(selected && detail && detail.stats.unread_count>0 && !_chatReadInFlight){
+    _chatReadInFlight=true;
+    api('/api/conversations/'+selected+'/read',{method:'POST'})
+      .then(()=>{ _chatReadInFlight=false; lastRender.chats=null; load().catch(()=>{}); })
+      .catch(()=>{ _chatReadInFlight=false; });
+  }
+  const list = data.items.length ? data.items.map(c=>{
+    const active = c.telegram_id===selected;
+    const last = c.last_in_text || c.last_out_text || 'لا توجد رسائل';
+    const preview = (c.last_in_at && (!c.last_out_at || c.last_in_at>=c.last_out_at)) ? last : '↩ '+last;
+    return '<div class="chat-item '+(active?'active':'')+'" onclick="openChat('+c.telegram_id+')">'
+      +'<div class="row" style="justify-content:space-between;gap:6px"><b style="font-size:13.5px">'+esc(c.full_name||c.username||('مستخدم '+c.telegram_id))+'</b>'
+      +'<span class="meta" style="margin:0">'+esc(fmtTime(c.last_in_at||c.last_out_at))+'</span></div>'
+      +'<div class="meta" style="margin:4px 0"><code>'+esc(c.telegram_id)+'</code>'+(c.username?' @'+esc(c.username):'')+'</div>'
+      +'<div class="desc" style="font-size:12.5px;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%">'+esc(preview)+'</div>'
+      +'<div class="row" style="margin-top:6px;gap:5px">'
+      +(c.unread_count?'<span class="badge danger">'+c.unread_count+' جديدة</span>':'')
+      +(c.failed_notifications?'<span class="badge danger">'+c.failed_notifications+' فشل</span>':'')
+      +(c.blocked_bot?'<span class="badge warn">لم تصل</span>':'')
+      +'</div></div>';
+  }).join('') : '<div class="empty">لا توجد محادثات بعد. ستظهر هنا رسائل المستخدمين للبوت تلقائياً.</div>';
+  let chatPanel = '<div class="chat-panel"><div class="empty">اختر مستخدماً من القائمة لعرض محادثته وكامل تفاصيله.</div></div>';
+  if(detail){
+    const p = detail.profile;
+    const timeline = detail.timeline.length ? detail.timeline.map(bubbleHtml).join('') : '<div class="empty">لا توجد رسائل بعد.</div>';
+    const quote = state.replyTo ? '<div class="reply-quote"><span>↩️ رداً على: '+esc(state.replyTo.preview)+'</span><button class="act ghost" style="padding:4px 10px" onclick="clearReplyTo()">إلغاء الاقتباس</button></div>' : '';
+    chatPanel = '<div class="chat-panel">'
+      +'<div class="chat-head"><div><b style="font-size:16px">'+esc(p.full_name||p.username||('مستخدم '+p.telegram_id))+'</b>'
+      +'<div class="meta">'+(p.username?'@'+esc(p.username)+' · ':'')+'<code>'+esc(p.telegram_id)+'</code>'
+      +(p.blocked_bot?' <span class="badge warn">البوت محظور لديه أو لم يبدأ المحادثة</span>':'')
+      +(p.banned?' <span class="badge danger">محظور</span>':'')+'</div></div>'
+      +'<div class="row"><button class="act ghost" onclick="markChatRead('+p.telegram_id+')">تحديد كمقروء</button>'
+      +'<button class="act ghost" onclick="openUser('+p.telegram_id+')">تفاصيل الملف</button></div></div>'
+      +'<details class="profile-box" open><summary>كافة تفاصيل المستخدم</summary>'+profileHtml(p)+'</details>'
+      +'<div class="chat-timeline" id="chatTimeline">'+timeline+'</div>'
+      +'<div class="chat-compose">'+quote
+      +'<textarea id="replyText" rows="3" placeholder="اكتب رسالة للمستخدم عبر البوت... (يمكنك الرد على أي رسالة بضغط زر «رد على هذه الرسالة»)"></textarea>'
+      +'<div class="row" style="justify-content:space-between;margin-top:8px">'
+      +'<span class="muted" style="font-size:12px">الحالة: ⏳ قيد الإرسال · ✓ وصلت · 👁 شوهدت عند أول نشاط لاحق · ✗ لم تصل</span>'
+      +'<button class="act" onclick="sendChatReply('+p.telegram_id+')">إرسال للمستخدم</button></div></div></div>';
+  }
+  $('chats').innerHTML = '<div class="chat-toolbar">'
+    +'<input id="chatSearch" placeholder="بحث بالاسم أو المعرّف أو محتوى الرسالة" value="'+esc(state.chatSearch)+'" oninput="state.chatSearch=this.value" onkeyup="if(event.key===\'Enter\')load()">'
+    +'<button class="act ghost" onclick="load()">بحث</button>'
+    +(data.unread_total?'<span class="badge danger">إجمالي غير المقروء: '+data.unread_total+'</span>':'')
+    +'</div><div class="chat-layout"><div class="chat-list">'+list+'</div>'+chatPanel+'</div>';
+  const tl = $('chatTimeline');
+  if(tl) tl.scrollTop = tl.scrollHeight;
+}
+function openChat(id){
+  state.chatUser=id; state.replyTo=null; state.tab='chats'; lastRender.chats=null;
+  document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('active', x.dataset.tab==='chats'));
+  document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('hidden', t.id!=='chats'));
+  load().catch(()=>{});
+}
+async function markChatRead(id){
+  try{ await api('/api/conversations/'+id+'/read',{method:'POST'}); lastRender.chats=null; load(); }catch(e){}
+}
+function setReplyTo(ref, preview){
+  state.replyTo={ref, preview: decodeURIComponent(preview)};
+  lastRender.chats=null;
+  load().then(()=>{ const el=$('replyText'); if(el) el.focus(); });
+}
+function clearReplyTo(){ state.replyTo=null; lastRender.chats=null; load(); }
+async function sendChatReply(id){
+  const el=$('replyText'); const text=(el?el.value:'').trim();
+  if(!text) return toast('اكتب نص الرد أولاً','err');
+  const body={text};
+  if(state.replyTo && state.replyTo.ref) body.reply_to_ref=state.replyTo.ref;
+  try{
+    await api('/api/conversations/'+id+'/reply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    state.replyTo=null; toast('تمت جدولة الرد — ستظهر حالته بعد إرساله','ok');
+    lastRender.chats=null; load();
+  }catch(e){}
+}
+
 let _sse = null;
 function startLive(){
   if(_sse) return;
@@ -907,62 +1095,63 @@ async function renderCommandCenter(){
         <div class="meta" style="margin-top:8px">المسار: <code>${esc(sys.db_path||'')}</code></div>
       </div>
       <div class="card">
-        <div style="font-weight:700;margin-bottom:8px">????? ????? / ????? ??????????</div>
-        <div class="meta">????? ??? ????? ????? ????? (???? ?? ?????). ???? ????????? ????? ??????? ??? ??? ?????????.</div>
+        <div style="font-weight:700;margin-bottom:8px">إرسال إشعار / تنبيه للمستخدمين</div>
+        <div class="meta">يُرسل عبر طابور أوامر البوت (فردي أو جماعي). اترك المعرّفات فارغة للإرسال لكل غير المحظورين.</div>
         <div class="row" style="margin:8px 0">
-          <button class="act ghost" type="button" onclick="setTemplate('?? ??? ????! ????? ?????? ? ???? ????? ????.')">?? ???</button>
-          <button class="act ghost" type="button" onclick="setTemplate('?? ?????: ???? 3 ??? ??? ????? ????? ?????? ?????.')">?? ?????</button>
-          <button class="act ghost" type="button" onclick="setTemplate('? ??? ?????? ?????? ????? ????? ????.')">? ?????</button>
+          <button class="act ghost" type="button" onclick="setTemplate('🎉 عرض جديد! رصيدك ينتظرك — افتح البوت الآن.')">🎉 عرض</button>
+          <button class="act ghost" type="button" onclick="setTemplate('⚠️ تنبيه: أرسل 3 صور على الأقل اليوم لتجنّب الخصم.')">⚠️ تنبيه</button>
+          <button class="act ghost" type="button" onclick="setTemplate('✅ تمت مراجعة مهمتك، تفقّد رصيدك الآن.')">✅ تحديث</button>
         </div>
-        <textarea id="bcText" rows="4" style="width:100%;margin-top:4px" placeholder="?? ???????: ????? ??????? ??????? ???????..."></textarea>
-        <input id="bcIds" style="width:100%;margin-top:8px" placeholder="??????? ?????????? ?????? ?????? (???????) ????: 123,456">
+        <textarea id="bcText" rows="4" style="width:100%;margin-top:4px" placeholder="نص الإشعار: عروض، مكافآت، خصومات، تحديثات..."></textarea>
+        <input id="bcIds" style="width:100%;margin-top:8px" placeholder="معرّفات المستخدمين مفصولة بفواصل (اختياري) مثال: 123,456">
         <div class="row" style="margin-top:8px">
-          <button class="act" onclick="sendBroadcast()">????? ???????</button>
-          <span class="muted">???????? ?? ??? ???????? ?????? ???? ?????.</span>
+          <button class="act" onclick="sendBroadcast()">إرسال الإشعار</button>
+          <span class="muted">سيُسجَّل في سجل العمليات ويُرسل خلال ثوانٍ.</span>
         </div>
       </div>
     </div>
     <div class="grid">
       <div class="card">
-        <div style="font-weight:700;margin-bottom:8px">?? ????? ?????? ?????? ?????????</div>
+        <div style="font-weight:700;margin-bottom:8px">💾 الحفظ الدائم والنسخ الاحتياطي</div>
         <div class="backup-box">
-          <div class="kv"><span>??????? ????????</span><b>${esc((backup.targets_configured||[]).map(x=>x==='github'?'GitHub':'Telegram').join(' + ')||'??? ??????')}</b></div>
-          <div class="kv"><span>??? ????</span><b>${backup.last_backup&&backup.last_backup.at?esc(backup.last_backup.at):'?? ????? ???'}</b></div>
-          <div class="kv"><span>???? ??? ????</span><b>${backup.last_backup&&backup.last_backup.ok?'? ?????':(backup.last_backup&&backup.last_backup.at?'?? ????':'?')}</b></div>
-          <div class="kv"><span>?????? ????????</span><b>${esc(Object.entries(backup.row_counts||{}).map(([k,v])=>k+':'+v).join(' ? '))}</b></div>
+          <div class="kv"><span>الوجهات المهيّأة</span><b>${esc((backup.targets_configured||[]).map(x=>x==='github'?'GitHub':'Telegram').join(' + ')||'غير مهيّأة')}</b></div>
+          <div class="kv"><span>آخر نسخة</span><b>${backup.last_backup&&backup.last_backup.at?esc(backup.last_backup.at):'لم تُنشأ بعد'}</b></div>
+          <div class="kv"><span>حالة آخر نسخة</span><b>${backup.last_backup&&backup.last_backup.ok?'✅ ناجحة':(backup.last_backup&&backup.last_backup.at?'⚠️ فشلت':'—')}</b></div>
+          <div class="kv"><span>الصفوف المحفوظة</span><b>${esc(Object.entries(backup.row_counts||{}).map(([k,v])=>k+':'+v).join(' · '))}</b></div>
         </div>
         ${backup.last_backup&&backup.last_backup.error?'<div class="toast err" style="position:static;animation:none">'+esc(backup.last_backup.error)+'</div>':''}
         <div class="row" style="margin-top:10px">
-          <button class="act" onclick="runBackup()">????? ???? ????</button>
-          <button class="act warn" onclick="restoreBackup()">??????? ??????</button>
+          <button class="act" onclick="runBackup()">إنشاء نسخة الآن</button>
+          <button class="act warn" onclick="restoreBackup()">استعادة الأحدث</button>
         </div>
-        <div class="meta" style="margin-top:8px">????? ?????? AES-GCM ?????? ???????? ?? ???? ???? ?? ????? ????? ???????? ???????? ??? ??? ??????.</div>
+        <div class="meta" style="margin-top:8px">النسخ مشفّرة AES-GCM وتُحفظ تلقائياً كل ساعة وعند كل تعديل حساس، وتُستعاد تلقائياً عند بدء الخدمة.</div>
       </div>
       <div class="card">
-        <div style="font-weight:700;margin-bottom:8px">???? ??????? ???????</div>
+        <div style="font-weight:700;margin-bottom:8px">حالة الاتصال والأمان</div>
         <div class="backup-box">
-          <div class="kv"><span>????? ????????</span><b><code>${esc(sys.db_path||'')}</code></b></div>
-          <div class="kv"><span>??? ?????</span><b>${Math.round((backup.db_bytes||0)/1024)} KB</b></div>
-          <div class="kv"><span>??? ???</span><b>${esc((sys.time||'').slice(11,19))}</b></div>
+          <div class="kv"><span>قاعدة البيانات</span><b><code>${esc(sys.db_path||'')}</code></b></div>
+          <div class="kv"><span>حجم الملف</span><b>${Math.round((backup.db_bytes||0)/1024)} KB</b></div>
+          <div class="kv"><span>آخر فحص</span><b>${esc((sys.time||'').slice(11,19))}</b></div>
         </div>
-        <div class="meta" style="margin-top:8px">???? ?????? ?????? ?? ???? HttpOnly ??? ???? ?? ???????. ?????? ?????? ??????: <code>/panel</code></div>
+        <div class="meta" style="margin-top:8px">كلمة المرور محفوظة في كوكي HttpOnly ولا تظهر في الروابط. الرابط المخصص للهاتف: <code>/panel</code></div>
       </div>
-    </div>`;
+    </div>
+`;
 }
 
 function setTemplate(text){ const el=$('bcText'); if(el){ el.value=text; el.focus(); } }
 async function runBackup(){
   try{
     const r = await api('/api/backup/run',{method:'POST'});
-    toast(r.ok ? '?? ??? ???? ?????? ??: '+(r.targets||[]).join(', ') : '??? ?????: '+(r.error||''), r.ok?'ok':'err');
+    toast(r.ok ? 'تم حفظ نسخة مشفّرة في: '+(r.targets||[]).join(', ') : 'فشل النسخ: '+(r.error||''), r.ok?'ok':'err');
     load();
   }catch(e){}
 }
 async function restoreBackup(){
-  if(!confirm('???? ??????? ???????? ??????? ????? ???? ?????? ?????. ?? ??? ??????')) return;
+  if(!confirm('سيتم استبدال البيانات الحالية بأحدث نسخة مشفّرة متاحة. هل أنت متأكد؟')) return;
   try{
     const r = await api('/api/backup/restore',{method:'POST'});
-    toast(r.restored ? '??? ????????? ?? '+r.source : '?? ??????: '+(r.reason||''), r.ok?'ok':'err');
+    toast(r.restored ? 'تمت الاستعادة من '+r.source : 'لم تُستعد: '+(r.reason||''), r.ok?'ok':'err');
     load();
   }catch(e){}
 }
@@ -1231,6 +1420,29 @@ def export_users_csv():
     )
 
 
+def _queue_notify(
+    user_id: int,
+    text: str,
+    kind: str = "manual",
+    reply_to_message_id: int | None = None,
+    reply_to_ref: str = "",
+) -> tuple[int, int]:
+    """ينشئ إشعاراً قابلاً لتتبّع التسليم والمشاهدة ويدرجه في طابور أوامر البوت."""
+    notification_id = store.create_notification(
+        user_id, kind, text, reply_to_message_id=reply_to_message_id, reply_to_ref=reply_to_ref
+    )
+    payload = {
+        "user_id": int(user_id),
+        "text": text,
+        "notification_id": notification_id,
+    }
+    if reply_to_message_id:
+        payload["reply_to_message_id"] = int(reply_to_message_id)
+    command_id = store.add_command(None, "bot", "notify", payload)
+    store.link_notification_command(notification_id, command_id)
+    return notification_id, command_id
+
+
 @app.post("/api/broadcast")
 def broadcast(body: dict) -> dict:
     """إرسال إشعار لمستخدم واحد أو لعدة مستخدمين عبر قائمة أوامر البوت."""
@@ -1250,11 +1462,115 @@ def broadcast(body: dict) -> dict:
     if not targets:
         raise HTTPException(status_code=400, detail="لا يوجد مستخدمون مستهدفون")
     sent = 0
+    kind = "direct" if len(targets) == 1 else "broadcast"
     for uid in targets[:5000]:
-        store.add_command(None, "bot", "notify", {"user_id": uid, "text": text})
+        _queue_notify(uid, text, kind=kind)
         sent += 1
     store.add_admin_action("إشعار جماعي", f"{sent} مستخدم", text[:200])
     return {"ok": True, "sent": sent}
+
+
+@app.get("/api/conversations")
+def conversations(q: str = "", limit: int = Query(200, ge=1, le=500)) -> dict:
+    """قائمة محادثات المستخدمين مع ملخّصات غير المقروء والفاشل."""
+    items = store.conversation_list(limit=limit, query=q)
+    for item in items:
+        stats = store.conversation_stats(int(item["telegram_id"]))
+        item.update(stats)
+    return {
+        "items": items,
+        "unread_total": sum(int(item.get("unread_count") or 0) for item in items),
+    }
+
+
+@app.get("/api/conversations/{telegram_id}")
+def conversation_detail(telegram_id: int, limit: int = Query(300, ge=1, le=1000)) -> dict:
+    """تفاصيل المستخدم الكاملة + خط زمني موحّد للرسائل الواردة والصادرة."""
+    user = store.get_user(telegram_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="المستخدم غير موجود")
+    stats = store.conversation_stats(telegram_id)
+    timeline = store.conversation_timeline(telegram_id, limit=limit)
+    summary = store.user_task_summary(telegram_id)
+    totals = store.withdrawal_totals_by_user().get(telegram_id, {})
+    profile = {
+        **user,
+        **stats,
+        "points": store.user_points_total(telegram_id),
+        "tasks_accepted": summary.get("accepted", 0),
+        "tasks_rejected": summary.get("rejected", 0),
+        "tasks_pending": summary.get("pending", 0),
+        "withdrawal_requests": totals.get("requests", 0),
+        "withdrawn_cents": totals.get("total_cents", 0),
+    }
+    return {"user": profile, "profile": profile, "stats": stats, "timeline": timeline}
+
+
+@app.post("/api/conversations/{telegram_id}/reply")
+def conversation_reply(telegram_id: int, body: dict) -> dict:
+    """إرسال رد مباشر للمستخدم عبر البوت (اختيارياً كرد على رسالة محددة)."""
+    user = store.get_user(telegram_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="المستخدم غير موجود")
+    text = str(body.get("text", "")).strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="نص الرد مطلوب")
+    if len(text) > 4000:
+        raise HTTPException(status_code=400, detail="نص الرد طويل جداً")
+    reply_to_ref = str(body.get("reply_to_ref") or "").strip()
+    reply_to_message_id = body.get("reply_to_message_id")
+    if reply_to_message_id in (None, ""):
+        reply_to_message_id = None
+        if reply_to_ref:
+            original = store.get_message(reply_to_ref)
+            if original and str(original.get("message_ref") or "").isdigit():
+                reply_to_message_id = int(original["message_ref"])
+            elif reply_to_ref.isdigit():
+                reply_to_message_id = int(reply_to_ref)
+    else:
+        try:
+            reply_to_message_id = int(reply_to_message_id)
+        except (TypeError, ValueError):
+            reply_to_message_id = None
+    notification_id, command_id = _queue_notify(
+        telegram_id,
+        text,
+        kind="reply",
+        reply_to_message_id=reply_to_message_id,
+        reply_to_ref=reply_to_ref,
+    )
+    store.add_admin_action(
+        "رد مباشر",
+        str(telegram_id),
+        (f"رداً على {reply_to_ref[:8]} — " if reply_to_ref else "") + text[:200],
+    )
+    return {
+        "ok": True,
+        "notification_id": notification_id,
+        "command_id": command_id,
+        "reply_to_message_id": reply_to_message_id,
+    }
+
+
+@app.post("/api/conversations/{telegram_id}/read")
+def conversation_read(telegram_id: int) -> dict:
+    """تحديد رسائل المستخدم الواردة كمقروءة داخلياً — دون إشعار المستخدم إطلاقاً."""
+    user = store.get_user(telegram_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="المستخدم غير موجود")
+    marked = store.mark_conversation_read(telegram_id)
+    return {"ok": True, "marked": marked}
+
+
+@app.get("/api/notifications")
+def notifications(
+    user_id: int | None = None,
+    status: str | None = None,
+    limit: int = Query(200, ge=1, le=1000),
+) -> dict:
+    """سجل الإشعارات الصادرة مع حالة التسليم والفشل والمشاهدة."""
+    items = store.list_notifications(limit=limit, user_id=user_id, status=status or None)
+    return {"items": items}
 
 
 @app.get("/api/stream")
@@ -1361,12 +1677,7 @@ def _review_and_notify(
             if note
             else T[language]["rejected"]
         )
-    store.add_command(
-        None,
-        "bot",
-        "notify",
-        {"user_id": task["user_id"], "text": text},
-    )
+    _queue_notify(task["user_id"], text, kind="task")
     store.add_admin_action(
         "مراجعة مهمة",
         task_id,
@@ -1470,7 +1781,7 @@ def task_delete(task_id: str) -> dict:
 def user_detail(telegram_id: int) -> dict:
     user = store.get_user(telegram_id)
     if not user:
-        raise HTTPException(status_code=404, detail="???????? ??? ?????")
+        raise HTTPException(status_code=404, detail="المستخدم غير موجود")
     tasks = store.list_user_tasks(telegram_id, limit=100)
     for item in tasks:
         path = item.get("file_path")
@@ -1478,13 +1789,26 @@ def user_detail(telegram_id: int) -> dict:
             stock = store.get_stock(item["stock_id"])
             path = stock["file_path"] if stock else None
         item["image_path"] = _media_url(path)
+    summary = store.user_task_summary(telegram_id)
+    totals = store.withdrawal_totals_by_user().get(telegram_id, {})
+    profile = {
+        **user,
+        **store.conversation_stats(telegram_id),
+        "points": store.user_points_total(telegram_id),
+        "tasks_accepted": summary.get("accepted", 0),
+        "tasks_rejected": summary.get("rejected", 0),
+        "tasks_pending": summary.get("pending", 0),
+        "withdrawal_requests": totals.get("requests", 0),
+        "withdrawn_cents": totals.get("total_cents", 0),
+    }
     return {
         "user": user,
+        "profile": profile,
         "points": store.user_points_total(telegram_id),
         "tasks": tasks,
         "withdrawals": store.list_withdrawals(user_id=telegram_id, limit=100),
         "logs": store.balance_logs(telegram_id, limit=100),
-        "summary": store.user_task_summary(telegram_id),
+        "summary": summary,
     }
 
 
@@ -1492,7 +1816,7 @@ def user_detail(telegram_id: int) -> dict:
 def user_ledger(telegram_id: int, limit: int = Query(1000, ge=1, le=5000)) -> dict:
     user = store.get_user(telegram_id)
     if not user:
-        raise HTTPException(status_code=404, detail="???????? ??? ?????")
+        raise HTTPException(status_code=404, detail="المستخدم غير موجود")
     events = store.user_ledger(telegram_id, limit=limit)
     opening = 0
     if events:
@@ -1511,7 +1835,7 @@ def user_ledger(telegram_id: int, limit: int = Query(1000, ge=1, le=5000)) -> di
 def user_ledger_csv(telegram_id: int, limit: int = Query(5000, ge=1, le=10000)):
     user = store.get_user(telegram_id)
     if not user:
-        raise HTTPException(status_code=404, detail="???????? ??? ?????")
+        raise HTTPException(status_code=404, detail="المستخدم غير موجود")
     events = list(reversed(store.user_ledger(telegram_id, limit=limit)))
     rows = []
     for item in events:
@@ -1568,7 +1892,7 @@ def user_balance(telegram_id: int, body: dict) -> dict:
             balance=f"{user['balance_cents'] / 100:.2f}",
             reason=reason or T[language]["no_reason"],
         )
-        store.add_command(None, "bot", "notify", {"user_id": telegram_id, "text": text})
+        _queue_notify(telegram_id, text, kind="balance")
         notified = True
     store.add_admin_action(
         "تعديل رصيد",
@@ -1785,9 +2109,7 @@ def withdrawal_status(withdrawal_id: int, status: str = "paid") -> dict:
                     amount=amount,
                     balance=f"{int(user['balance_cents']) / 100:.2f}",
                 )
-            store.add_command(
-                None, "bot", "notify", {"user_id": int(result["user_id"]), "text": text}
-            )
+            _queue_notify(int(result["user_id"]), text, kind="withdrawal")
             notified = True
     store.add_admin_action(
         "سحب",

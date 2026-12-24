@@ -135,6 +135,191 @@ async def _guard_active(update: Update, context: ContextTypes.DEFAULT_TYPE) -> b
     return False
 
 
+# ---- الالتقاط الصامت لكل ما يرسله المستخدم للوحة التحكم --------------------
+
+MAX_INBOX_DOWNLOAD_BYTES = 20 * 1024 * 1024
+_MEDIA_SUFFIX = {
+    "photo": ".jpg",
+    "video": ".mp4",
+    "animation": ".mp4",
+    "voice": ".ogg",
+    "audio": ".mp3",
+    "sticker": ".webp",
+    "video_note": ".mp4",
+}
+
+
+def _incoming_payload(message) -> dict:
+    """يستخرج نوع ومحتوى أي رسالة تيليجرام (نص/صورة/ملف/موقع/جهة...)."""
+    payload = {
+        "kind": "text",
+        "text": getattr(message, "text", None) or "",
+        "caption": getattr(message, "caption", None) or "",
+        "media_type": None,
+        "media_file_id": None,
+        "file_name": "",
+        "file_size": 0,
+        "suffix": "",
+    }
+    photo = getattr(message, "photo", None)
+    if photo:
+        payload.update(kind="photo", media_type="photo", media_file_id=photo[-1].file_id)
+        payload["file_size"] = int(getattr(photo[-1], "file_size", 0) or 0)
+        payload["suffix"] = ".jpg"
+        return payload
+    for attr, kind in (
+        ("video", "video"),
+        ("animation", "animation"),
+        ("video_note", "video_note"),
+        ("voice", "voice"),
+        ("audio", "audio"),
+        ("sticker", "sticker"),
+        ("document", "document"),
+    ):
+        item = getattr(message, attr, None)
+        if item:
+            payload.update(
+                kind=kind,
+                media_type=kind,
+                media_file_id=getattr(item, "file_id", None),
+                file_name=getattr(item, "file_name", None) or "",
+                file_size=int(getattr(item, "file_size", 0) or 0),
+            )
+            suffix = Path(payload["file_name"]).suffix.lower() if payload["file_name"] else ""
+            payload["suffix"] = suffix or _MEDIA_SUFFIX.get(kind, ".bin")
+            return payload
+    location = getattr(message, "location", None)
+    if location:
+        payload.update(
+            kind="location",
+            text=f"📍 موقع: {location.latitude}, {location.longitude}",
+        )
+        return payload
+    contact = getattr(message, "contact", None)
+    if contact:
+        payload.update(
+            kind="contact",
+            text=f"👤 جهة اتصال: {contact.first_name or ''} {contact.last_name or ''}".strip()
+            + (f" — {contact.phone_number}" if contact.phone_number else ""),
+        )
+        return payload
+    poll = getattr(message, "poll", None)
+    if poll:
+        options = " | ".join(option.text for option in (poll.options or []))
+        payload.update(kind="poll", text=f"📊 استطلاع: {poll.question} — {options}")
+        return payload
+    if payload["text"]:
+        payload["kind"] = "text"
+    elif not payload["caption"]:
+        payload["kind"] = "other"
+    return payload
+
+
+async def _capture_inbox_media(
+    context: ContextTypes.DEFAULT_TYPE, message_id: str, file_id: str, relative_path: str
+) -> None:
+    """ينزّل مرفق الرسالة الواردة إلى مجلد الوسائط ليظهر في لوحة التحكم."""
+    try:
+        target = store.MEDIA_DIR / relative_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        telegram_file = await context.bot.get_file(file_id)
+        await telegram_file.download_to_drive(target)
+        store.set_media_path(message_id, relative_path.replace("\\", "/"))
+    except Exception as exc:  # الصمت مطلوب: لا نزعج المستخدم بأخطاء الحفظ
+        log.warning("تعذّر حفظ مرفق وارد في اللوحة: %s", type(exc).__name__)
+
+
+def _record_incoming_update(update: Update, context: ContextTypes.DEFAULT_TYPE, message, kind: str) -> None:
+    """يحفظ رسالة المستخدم في قاعدة البيانات دون إرسال أي شيء له."""
+    user = update.effective_user
+    if user is None or getattr(user, "is_bot", False):
+        return
+    payload = _incoming_payload(message)
+    if kind == "button":
+        payload.update(kind="button", text=payload.get("text") or "")
+    reply_to = getattr(message, "reply_to_message", None)
+    reply_to_ref = str(getattr(reply_to, "message_id", "") or "")
+    chat_id = str(getattr(getattr(message, "chat", None), "id", "") or user.id)
+    message_ref = str(getattr(message, "message_id", "") or "")
+    full_name = " ".join(filter(None, [getattr(user, "first_name", ""), getattr(user, "last_name", "")]))
+    if not full_name:
+        full_name = getattr(user, "full_name", "") or ""
+    store.touch_user_activity(int(user.id), getattr(user, "username", None) or "", full_name)
+    message_id, created = store.add_incoming_message(
+        telegram_id=int(user.id),
+        username=getattr(user, "username", "") or "",
+        full_name=full_name,
+        chat_id=chat_id,
+        chat_title=full_name,
+        kind=payload["kind"],
+        text=payload["text"],
+        caption=payload["caption"],
+        media_type=payload["media_type"],
+        media_file_id=payload["media_file_id"],
+        message_ref=message_ref,
+        file_name=payload["file_name"],
+        file_size=payload["file_size"],
+        reply_to_ref=reply_to_ref,
+        auto_read=(kind == "button"),
+    )
+    if (
+        created
+        and payload["media_file_id"]
+        and payload["file_size"] <= MAX_INBOX_DOWNLOAD_BYTES
+    ):
+        safe_ref = "".join(ch for ch in message_ref if ch.isalnum() or ch in "-_")[:24] or "0"
+        relative = f"inbox/{message_id[:10]}_{safe_ref}{payload['suffix'] or '.bin'}"
+        try:
+            asyncio.create_task(
+                _capture_inbox_media(context, message_id, payload["media_file_id"], relative)
+            )
+        except RuntimeError:
+            pass
+
+
+async def log_incoming_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """معالج صامت (group=-1): يمرّر الرسالة للمعالجات المعتادة ويسجّلها للوحة فقط."""
+    try:
+        message = update.effective_message
+        if message is None:
+            return
+        _record_incoming_update(update, context, message, "message")
+    except Exception as exc:
+        log.warning("تعذّر تسجيل رسالة واردة: %s", type(exc).__name__)
+    return None
+
+
+async def log_incoming_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """يسجّل ضغطات الأزرار بصمت لتتبّع مشاكل المستخدمين دون إشعاره."""
+    try:
+        query = update.callback_query
+        if query is None:
+            return
+        user = query.from_user
+        if user is None or getattr(user, "is_bot", False):
+            return
+        full_name = " ".join(filter(None, [getattr(user, "first_name", ""), getattr(user, "last_name", "")]))
+        if not full_name:
+            full_name = getattr(user, "full_name", "") or ""
+        store.touch_user_activity(int(user.id), getattr(user, "username", None) or "", full_name)
+        message = query.message
+        chat_id = str(getattr(getattr(message, "chat", None), "id", "") or user.id)
+        store.add_incoming_message(
+            telegram_id=int(user.id),
+            username=getattr(user, "username", "") or "",
+            full_name=full_name,
+            chat_id=chat_id,
+            kind="button",
+            text=f"زر: {query.data or ''}"[:300],
+            message_ref=f"cb:{query.id}",
+            reply_to_ref=str(getattr(message, "message_id", "") or ""),
+            auto_read=True,
+        )
+    except Exception as exc:
+        log.warning("تعذّر تسجيل ضغطة زر: %s", type(exc).__name__)
+    return None
+
+
 # أقصى عدد رسائل البوت التي نحتفظ معرّفاتها لحذفها لاحقاً.
 MAX_TRACKED_MESSAGES = 12
 
@@ -1019,15 +1204,6 @@ async def save_description(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         quality_note=pending["note"],
         quality_hash=pending["hash"],
     )
-    store.add_message(
-        source="bot",
-        chat_id=update.effective_chat.id,
-        sender=user.full_name,
-        text=description,
-        media_type="photo",
-        media_file_id=pending["file_id"],
-        message_ref=update.message.message_id,
-    )
     money = store.points_to_cents(pending["points"]) / 100
     lang = user_lang(update)
     # القرار للمالك في لوحة التحكم — هنا نخبر المستخدم فقط بأن الصورة وصلت.
@@ -1225,6 +1401,15 @@ def simple_command(action: str):
     return handler
 
 
+def _notification_id(command: dict) -> int | None:
+    try:
+        payload = json.loads(command.get("payload") or "{}")
+        raw = payload.get("notification_id")
+        return int(raw) if raw else None
+    except (TypeError, ValueError):
+        return None
+
+
 async def process_commands(context: ContextTypes.DEFAULT_TYPE) -> None:
     """ينفّذ الأوامر المعلّقة — كل أمر بمهلة مستقلة حتى لا يوقف الطابور."""
     for command in store.pending_commands("bot"):
@@ -1232,9 +1417,15 @@ async def process_commands(context: ContextTypes.DEFAULT_TYPE) -> None:
             await asyncio.wait_for(_run_command(context, command), timeout=COMMAND_TIMEOUT)
         except asyncio.TimeoutError:
             log.warning("انتهت مهلة الأمر %s (%s)", command["id"], command["action"])
+            notification_id = _notification_id(command)
+            if notification_id:
+                store.mark_notification_failed(notification_id, "انتهت مهلة الإرسال")
             store.finish_command(command["id"], False, "انتهت المهلة")
         except Exception as exc:
             log.warning("فشل الأمر %s: %s", command["id"], exc)
+            notification_id = _notification_id(command)
+            if notification_id:
+                store.mark_notification_failed(notification_id, str(exc))
             store.finish_command(command["id"], False, str(exc))
 
 
@@ -1246,7 +1437,33 @@ async def _run_command(context: ContextTypes.DEFAULT_TYPE, command: dict) -> Non
         user = store.get_user(int(payload["user_id"]))
         if not user:
             raise ValueError("المستخدم غير موجود")
-        await context.bot.send_message(chat_id=user["telegram_id"], text=payload["text"])
+        notification_id = _notification_id(command)
+        kwargs = {}
+        if payload.get("reply_to_message_id"):
+            try:
+                kwargs["reply_to_message_id"] = int(payload["reply_to_message_id"])
+            except (TypeError, ValueError):
+                pass
+        try:
+            sent = await context.bot.send_message(
+                chat_id=user["telegram_id"], text=payload["text"], **kwargs
+            )
+        except Exception as exc:
+            if notification_id:
+                store.mark_notification_failed(notification_id, str(exc))
+            low = str(exc).lower()
+            if any(
+                hint in low
+                for hint in ("blocked", "chat not found", "forbidden", "deactivated", "kicked")
+            ):
+                store.set_user_blocked(user["telegram_id"], True)
+            raise
+        if notification_id:
+            store.mark_notification_sent(
+                notification_id, int(getattr(sent, "message_id", 0) or 0) or None
+            )
+        if user.get("blocked_bot"):
+            store.set_user_blocked(user["telegram_id"], False)
     elif action in {"notify_accepted", "notify_rejected"}:
         user = store.get_user(int(payload["user_id"]))
         if not user:
@@ -1405,6 +1622,13 @@ def build_application():
         fallbacks=[],
         allow_reentry=True,
     )
+    # التقاط صامت لكل رسالة/زر من المستخدم في مجموعة سابقة (group=-1)
+    # حتى لا يتعطّل أي تدفق قائم، ودون إرسال أي رد للمستخدم.
+    application.add_handler(
+        MessageHandler(filters.ChatType.PRIVATE, log_incoming_message),
+        group=-1,
+    )
+    application.add_handler(CallbackQueryHandler(log_incoming_callback), group=-1)
     application.add_handler(conversation)
     application.add_handler(CommandHandler("myid", myid))
     application.add_handler(CommandHandler("help", help_command))
