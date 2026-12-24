@@ -1,9 +1,10 @@
 # ============================================================
-#  keepalive.yml — إبقاء خدمة Render مستيقظة
+#  keepalive.yml — إبقاء خدمة profit-bot على Render مستيقظة
 # ============================================================
-#  الخطة المجانية تُنيم الخدمة عند الخمول. نطلب /ping كل 5 دقائق
-#  (نقطة خفيفة لا تفحص العمال، فلا تفشل أثناء إعادة التشغيل).
-#  ملاحظة: جدولة GitHub Actions قد تتأخر، وهي ليست ضمان توافر.
+#  نفس الفكرة الناجحة في مشروع المخالفات العسكرية (render_keepalive.yml):
+#  خطة Render المجانية تُنيم الخدمة بعد خمول، لذا نطلب /ping بشكل خارجي
+#  من GitHub Actions كل 5 دقائق مع عدة محاولات لإيقاظ الخدمة النائمة.
+#  نستخدم /ping (لا /health) لأنه نقطة خفيفة لا تفشل أثناء إعادة تشغيل العمال.
 # ============================================================
 name: profit-bot-keepalive
 
@@ -21,14 +22,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: طلب /ping
+      - name: طلب /ping مع إعادة المحاولة
         run: |
           set -u
           URL="${{ vars.PROFIT_BOT_URL }}/ping"
           if [ -z "${{ vars.PROFIT_BOT_URL }}" ]; then
-            echo "! اضف متغير المستودع PROFIT_BOT_URL = https://<اسم-الخدمة>.onrender.com"
+            echo "! اضف متغير المستودع PROFIT_BOT_URL = https://profit-bot-l444.onrender.com"
             exit 1
           fi
-          code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 60 "$URL" || true)
-          echo "رمز الاستجابة: $code"
-          [ "$code" = "200" ]
+          for attempt in 1 2 3 4; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 90 "$URL" || true)
+            echo "المحاولة $attempt — رمز الاستجابة: $code"
+            if [ "$code" = "200" ]; then
+              echo "✅ الخدمة مستيقظة"
+              exit 0
+            fi
+            sleep 25
+          done
+          echo "⚠️ لم تستجب الخدمة بعد 4 محاولات"
+          exit 1
