@@ -121,6 +121,7 @@ def test_failed_notification_is_recorded_and_marks_user_blocked():
     assert failed["status"] == "failed"
     assert "Chat not found" in failed["error"]
     assert store.get_user(uid)["blocked_bot"] == 1
+    assert "Chat not found" in (store.get_user(uid)["blocked_reason"] or "")
     listed = client.get(f"/api/notifications?user_id={uid}").json()["items"]
     assert any(item["status"] == "failed" for item in listed)
 

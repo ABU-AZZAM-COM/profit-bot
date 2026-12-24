@@ -74,9 +74,9 @@ PANEL_SLUG = os.getenv("PANEL_SLUG", "panel").strip().strip("/") or "panel"
 GITHUB_BACKUP_TOKEN = os.getenv("GITHUB_BACKUP_TOKEN", "").strip()
 GITHUB_BACKUP_REPO = os.getenv("GITHUB_BACKUP_REPO", "ABU-AZZAM-COM/profit-bot").strip()
 GITHUB_BACKUP_BRANCH = os.getenv("GITHUB_BACKUP_BRANCH", "db-backup").strip() or "db-backup"
-BACKUP_CHAT_ID = os.getenv("BACKUP_CHAT_ID", "").strip() or FORWARD_CHAT_ID or (
-    str(next(iter(OWNER_IDS))) if OWNER_IDS else ""
-)
+# النسخ الاحتياطية تُحفظ في GitHub افتراضياً. إرسالها إلى محادثة تيليجرام معطّل
+# افتراضياً لتجنّب إزعاج المالك؛ يُفعّل فقط بضبط BACKUP_CHAT_ID صراحةً.
+BACKUP_CHAT_ID = os.getenv("BACKUP_CHAT_ID", "").strip()
 BACKUP_INTERVAL_SEC = max(60, _int_setting("BACKUP_INTERVAL_SEC", 3600))
 BACKUP_MIN_INTERVAL_SEC = max(5, _int_setting("BACKUP_MIN_INTERVAL_SEC", 60))
 BACKUP_PASSPHRASE = os.getenv("BACKUP_PASSPHRASE", "").strip() or ADMIN_TOKEN

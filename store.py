@@ -154,6 +154,7 @@ def init() -> None:
             ("full_name", "TEXT"),
             ("last_seen_at", "TEXT"),
             ("blocked_bot", "INTEGER NOT NULL DEFAULT 0"),
+            ("blocked_reason", "TEXT"),
         ):
             if column not in columns:
                 connection.execute(f"ALTER TABLE users ADD COLUMN {column} {definition}")
@@ -491,11 +492,11 @@ def touch_user_activity(
     _backup_hook("user_activity")
 
 
-def set_user_blocked(telegram_id: int, blocked: bool) -> None:
+def set_user_blocked(telegram_id: int, blocked: bool, reason: str = "") -> None:
     with connect() as connection:
         connection.execute(
-            "UPDATE users SET blocked_bot = ? WHERE telegram_id = ?",
-            (1 if blocked else 0, int(telegram_id)),
+            "UPDATE users SET blocked_bot = ?, blocked_reason = ? WHERE telegram_id = ?",
+            (1 if blocked else 0, (str(reason)[:300] if blocked else None), int(telegram_id)),
         )
 
 
@@ -607,7 +608,7 @@ def conversation_list(limit: int = 200, query: str = "") -> list[dict]:
         rows = connection.execute(
             """
             SELECT u.telegram_id, u.username, u.full_name, u.language, u.balance_cents,
-                   u.banned, u.blocked_bot, u.created_at, u.last_seen_at,
+                   u.banned, u.blocked_bot, u.blocked_reason, u.created_at, u.last_seen_at,
                    (SELECT COUNT(*) FROM messages m
                      WHERE m.source = 'direct' AND m.telegram_id = u.telegram_id
                        AND m.admin_read_at IS NULL) AS unread_count,

@@ -1456,7 +1456,7 @@ async def _run_command(context: ContextTypes.DEFAULT_TYPE, command: dict) -> Non
                 hint in low
                 for hint in ("blocked", "chat not found", "forbidden", "deactivated", "kicked")
             ):
-                store.set_user_blocked(user["telegram_id"], True)
+                store.set_user_blocked(user["telegram_id"], True, str(exc))
             raise
         if notification_id:
             store.mark_notification_sent(

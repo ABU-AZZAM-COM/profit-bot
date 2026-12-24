@@ -956,7 +956,7 @@ function profileHtml(p){
     +row('آخر نشاط',esc(fmtTime(p.last_seen_at)||'—'))
     +row('الموافقة على الشروط',p.consent_at?esc(fmtTime(p.consent_at)):'لم يكتمل')
     +row('موافقة الصور',p.image_consent_at?esc(fmtTime(p.image_consent_at)):'—')
-    +row('الحالة',p.banned?'<span class="badge danger">محظور</span>':(p.blocked_bot?'<span class="badge warn">لم تصل الرسالة (حظر البوت أو لم يبدأ المحادثة)</span>':'<span class="badge ok">نشط</span>'))
+    +row('الحالة',p.banned?'<span class="badge danger">محظور</span>':(p.blocked_bot?'<span class="badge warn">تعذّر الوصول إليه</span>'+(p.blocked_reason?' — <code>'+esc(p.blocked_reason)+'</code>':''):'<span class="badge ok">نشط</span>'))
     +row('الرسائل الواردة',(p.messages_total||0)+' · غير مقروءة '+(p.unread_count||0))
     +row('الإشعارات','وصلت '+(p.notifications_sent||0)+' · فشلت '+(p.notifications_failed||0)+' · شوهدت '+(p.notifications_seen||0)+' · بانتظار '+(p.notifications_queued||0))
     +'</div>';
@@ -999,7 +999,7 @@ async function renderChats(){
     chatPanel = '<div class="chat-panel">'
       +'<div class="chat-head"><div><b style="font-size:16px">'+esc(p.full_name||p.username||('مستخدم '+p.telegram_id))+'</b>'
       +'<div class="meta">'+(p.username?'@'+esc(p.username)+' · ':'')+'<code>'+esc(p.telegram_id)+'</code>'
-      +(p.blocked_bot?' <span class="badge warn">البوت محظور لديه أو لم يبدأ المحادثة</span>':'')
+      +(p.blocked_bot?' <span class="badge warn" title="'+esc(p.blocked_reason||'')+'">تعذّر الوصول إليه'+(p.blocked_reason?' — '+esc(p.blocked_reason):'')+'</span>':'')
       +(p.banned?' <span class="badge danger">محظور</span>':'')+'</div></div>'
       +'<div class="row"><button class="act ghost" onclick="markChatRead('+p.telegram_id+')">تحديد كمقروء</button>'
       +'<button class="act ghost" onclick="openUser('+p.telegram_id+')">تفاصيل الملف</button></div></div>'
