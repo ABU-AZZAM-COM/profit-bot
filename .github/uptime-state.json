@@ -1,1 +1,13 @@
-{"monitors": {"805147519": {"name": "profit-bot - Ping (Keepalive)", "url": "https://profit-bot-l444.onrender.com/ping", "status": 2, "down_since": null, "last_alert": null, "alerted": false, "updated_at": "2026-12-24T07:42:56+00:00"}}}
+{
+  "monitors": {
+    "805147519": {
+      "name": "profit-bot - Ping (Keepalive)",
+      "url": "https://profit-bot-l444.onrender.com/ping",
+      "status": 2,
+      "down_since": null,
+      "last_alert": null,
+      "alerted": false,
+      "updated_at": "2026-12-24T08:27:08+00:00"
+    }
+  }
+}
