@@ -22,10 +22,9 @@ from dashboard import app as dashboard_app  # noqa: E402
 
 BASE_DIR = Path(__file__).resolve().parent
 LOG_DIR = BASE_DIR / "logs"
-# تعطيل مؤقت لعامل جلسة Pyrogram أثناء التحكم المباشر المحلي بالجلسة المحفوظة
-# لتجنّب AUTH_KEY_DUPLICATED؛ يُعاد العامل بعد انتهاء الحاجة.
 WORKER_SCRIPTS = {
     "bot_adapter": "bot_adapter.py",
+    "pyrogram_client": "pyrogram_client.py",
 }
 
 # إعادة تشغيل العامل المنهار داخل نفس العملية، دون انتظار إعادة نشر Render.
