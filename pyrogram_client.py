@@ -204,6 +204,25 @@ async def _run_inspect(personal, payload: dict) -> dict:
             ],
         }
 
+    if op == "send":
+        chat = await _resolve_chat(personal, payload.get("chat_id"))
+        text = str(payload.get("text", "")).strip()
+        if not text:
+            raise ValueError("نص الرسالة مطلوب")
+        sent = await personal.send_message(chat.id, text)
+        wait = max(0, min(int(payload.get("wait", 4)), 20))
+        await asyncio.sleep(wait)
+        limit = max(1, min(int(payload.get("limit", 6)), 15))
+        items = []
+        async for message in personal.get_chat_history(chat.id, limit=limit):
+            items.append(_message_info(message))
+        return {
+            "op": op,
+            "chat_id": str(chat.id),
+            "sent_id": sent.id,
+            "items": items,
+        }
+
     raise ValueError(f"عملية فحص غير معروفة: {op}")
 
 

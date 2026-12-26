@@ -1712,13 +1712,20 @@ def commands(status: str | None = None, limit: int = Query(200, ge=1, le=1000)) 
 def request_inspect(body: dict) -> dict:
     """طلب فحص قراءة فقط داخل جلسة Pyrogram العاملة على Render (دون فتح جلسة ثانية)."""
     op = str(body.get("op", ""))
-    if op not in ("dialogs", "history", "chat"):
+    if op not in ("dialogs", "history", "chat", "send"):
         raise HTTPException(status_code=400, detail="عملية الفحص غير مدعومة")
     payload = {"op": op}
     if "chat_id" in body:
         payload["chat_id"] = body["chat_id"]
     if "limit" in body:
         payload["limit"] = body["limit"]
+    if op == "send":
+        text = str(body.get("text", "")).strip()
+        if not text:
+            raise HTTPException(status_code=400, detail="نص الرسالة مطلوب")
+        payload["text"] = text[:4000]
+        if "wait" in body:
+            payload["wait"] = max(0, min(int(body["wait"]), 20))
     command_id = store.add_command(None, "user", "inspect", payload)
     return {"ok": True, "id": command_id, "status": "pending"}
 

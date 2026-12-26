@@ -132,6 +132,57 @@ def test_run_inspect_extracts_dialogs_history_and_keyboard():
     assert cold.chat_calls == 2
 
 
+def test_send_action_and_validation(tmp_path, monkeypatch):
+    captured = {}
+
+    def fake_add_command(message_id, source, action, payload=None):
+        captured.update({"source": source, "action": action, "payload": payload})
+        return 4322
+
+    monkeypatch.setattr(store, "add_command", fake_add_command)
+    monkeypatch.setattr(store, "get_command", lambda cid: {
+        "id": cid, "action": "inspect", "status": "done", "result": "inspect:send items=1"
+    })
+    monkeypatch.setattr(dashboard, "INSPECT_DIR", tmp_path)
+    (tmp_path / "4322.json").write_text(
+        json.dumps({"op": "send", "items": [{"id": 9, "text": "الرصيد"}]}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    response = client.post("/api/inspect", json={"op": "send", "chat_id": 8815481315, "text": "الرصيد", "wait": 50})
+    assert response.status_code == 200
+    assert captured["payload"]["op"] == "send"
+    assert captured["payload"]["text"] == "الرصيد"
+    assert captured["payload"]["wait"] == 20
+    assert client.get("/api/inspect/4322").json()["data"]["items"][0]["text"] == "الرصيد"
+
+    assert client.post("/api/inspect", json={"op": "send", "chat_id": 1, "text": "   "}).status_code == 400
+
+
+def test_run_inspect_send_sends_text_and_returns_recent_messages():
+    class _Sent:
+        id = 77
+
+    class _SendingPersonal(_FakePersonal):
+        def __init__(self):
+            super().__init__()
+            self.sent = []
+
+        async def send_message(self, chat_id, text):
+            self.sent.append((chat_id, text))
+            return _Sent()
+
+    personal = _SendingPersonal()
+    result = asyncio.run(
+        pyrogram_client._run_inspect(
+            personal, {"op": "send", "chat_id": "shouf_wajma", "text": "المهام", "wait": 0}
+        )
+    )
+    assert personal.sent == [(-1001, "المهام")]
+    assert result["sent_id"] == 77
+    assert result["items"][0]["text"] == "اضغط لتبدأ الجمع"
+
+
 def test_run_inspect_handles_raw_string_reply_keyboard_buttons():
     class _RawMarkup:
         keyboard = [["📱 شاهد الفيديوهات", "🎁 المهام"], ["👥 الدعوة"]]
