@@ -23,6 +23,7 @@ import store
 
 BASE_DIR = Path(__file__).resolve().parent
 SESSION_NAME = str(BASE_DIR / "profit_user")
+INSPECT_DIR = BASE_DIR / "inspect_out"
 
 logging.basicConfig(
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
@@ -85,15 +86,137 @@ async def capture_message(_client, message) -> None:
             log.warning("تعذّر تنزيل مرفق الرسالة %s: %s", message_id, error)
 
 
+def _markup_info(message) -> dict | None:
+    markup = getattr(message, "reply_markup", None)
+    if not markup:
+        return None
+    result = {}
+    for attr in ("inline_keyboard", "keyboard"):
+        rows = getattr(markup, attr, None)
+        if rows:
+            result[attr] = [
+                [
+                    {
+                        "text": getattr(button, "text", ""),
+                        "callback_data": getattr(button, "callback_data", None),
+                        "url": getattr(button, "url", None),
+                    }
+                    for button in row
+                ]
+                for row in rows
+            ]
+    return result or None
+
+
+def _message_info(message) -> dict:
+    sender = getattr(message, "from_user", None)
+    media = next((attr for attr in _MEDIA_ATTRS if getattr(message, attr, None) is not None), None)
+    return {
+        "id": message.id,
+        "date": str(getattr(message, "date", "")),
+        "out": bool(getattr(message, "out", False)),
+        "sender_id": getattr(sender, "id", None),
+        "sender_name": " ".join(
+            part for part in (
+                getattr(sender, "first_name", None),
+                getattr(sender, "last_name", None),
+            ) if part
+        ) or None,
+        "text": (message.text or message.caption or "")[:8000],
+        "media": media,
+        "keyboard": _markup_info(message),
+        "reply_to": getattr(getattr(message, "reply_to_message", None), "id", None),
+    }
+
+
+async def _run_inspect(personal, payload: dict) -> dict:
+    """فحص قراءة فقط داخل جلسة الحساب الشخصية نفسها (دون فتح جلسة ثانية)."""
+    op = str(payload.get("op", ""))
+    if op == "dialogs":
+        limit = max(1, min(int(payload.get("limit", 150)), 300))
+        items = []
+        async for dialog in personal.get_dialogs(limit=limit):
+            chat = dialog.chat
+            last = dialog.message
+            items.append(
+                {
+                    "chat_id": chat.id,
+                    "title": chat.title or getattr(chat, "first_name", "") or "",
+                    "username": getattr(chat, "username", None),
+                    "type": str(getattr(chat, "type", "")),
+                    "is_bot": bool(getattr(chat, "is_bot", False)),
+                    "unread": int(getattr(dialog, "unread_count", 0) or 0),
+                    "last_text": (last.text or last.caption or "")[:200] if last else "",
+                    "last_date": str(getattr(last, "date", "")) if last else "",
+                }
+            )
+        return {"op": op, "items": items}
+
+    if op == "history":
+        chat_id = payload.get("chat_id")
+        if chat_id is None:
+            raise ValueError("chat_id مطلوب")
+        if isinstance(chat_id, str) and not chat_id.lstrip("-").isdigit():
+            chat_id = chat_id.lstrip("@")
+        else:
+            chat_id = int(chat_id)
+        limit = max(1, min(int(payload.get("limit", 60)), 150))
+        items = []
+        async for message in personal.get_chat_history(chat_id, limit=limit):
+            items.append(_message_info(message))
+        return {"op": op, "chat_id": str(chat_id), "items": items}
+
+    if op == "chat":
+        chat_id = payload.get("chat_id")
+        if chat_id is None:
+            raise ValueError("chat_id مطلوب")
+        if isinstance(chat_id, str) and not chat_id.lstrip("-").isdigit():
+            chat_id = chat_id.lstrip("@")
+        else:
+            chat_id = int(chat_id)
+        chat = await personal.get_chat(chat_id)
+        return {
+            "op": op,
+            "items": [
+                {
+                    "chat_id": chat.id,
+                    "title": chat.title or getattr(chat, "first_name", "") or "",
+                    "username": getattr(chat, "username", None),
+                    "type": str(getattr(chat, "type", "")),
+                    "is_bot": bool(getattr(chat, "is_bot", False)),
+                    "description": getattr(chat, "description", None),
+                    "members_count": getattr(chat, "members_count", None),
+                }
+            ],
+        }
+
+    raise ValueError(f"عملية فحص غير معروفة: {op}")
+
+
 async def execute_command(personal, command: dict) -> None:
     command_id = command["id"]
     action = command["action"]
+    payload = json.loads(command["payload"] or "{}")
+    if action == "inspect":
+        try:
+            data = await _run_inspect(personal, payload)
+            INSPECT_DIR.mkdir(parents=True, exist_ok=True)
+            (INSPECT_DIR / f"{command_id}.json").write_text(
+                json.dumps(data, ensure_ascii=False), encoding="utf-8"
+            )
+            store.finish_command(
+                command_id, True, f"inspect:{data['op']} items={len(data['items'])}"[:500]
+            )
+        except Exception as error:
+            store.finish_command(command_id, False, str(error)[:500])
+            log.warning("فشل الفحص %s: %s", command_id, error)
+        return
+
     message = store.get_message(command["message_id"]) if command["message_id"] else None
     if not message:
         store.finish_command(command_id, False, "الرسالة غير موجودة")
         return
 
-    payload = json.loads(command["payload"] or "{}")
     chat_id = int(message["chat_id"])
     message_ref = int(message["message_ref"])
 

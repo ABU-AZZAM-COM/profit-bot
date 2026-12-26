@@ -938,6 +938,12 @@ def pending_commands(source: str) -> list[dict]:
     return [dict(row) for row in rows]
 
 
+def get_command(command_id: int) -> dict | None:
+    with connect() as connection:
+        row = connection.execute("SELECT * FROM commands WHERE id = ?", (command_id,)).fetchone()
+    return dict(row) if row else None
+
+
 def list_commands(limit: int = 200, status: str | None = None) -> list[dict]:
     with connect() as connection:
         if status:

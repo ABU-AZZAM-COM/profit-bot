@@ -30,6 +30,8 @@ from config import (
     WRONG_CATEGORY_PENALTY_CENTS,
 )
 
+INSPECT_DIR = Path(__file__).resolve().parent / "inspect_out"
+
 app = FastAPI(
     title="لوحة تحكم البوت",
     docs_url=None,
@@ -1704,6 +1706,41 @@ def messages() -> dict:
 def commands(status: str | None = None, limit: int = Query(200, ge=1, le=1000)) -> dict:
     """قائمة الأوامر الداخلية (إشعارات/إجراءات) لمراقبة التنفيذ."""
     return {"items": store.list_commands(limit=limit, status=status or None)}
+
+
+@app.post("/api/inspect")
+def request_inspect(body: dict) -> dict:
+    """طلب فحص قراءة فقط داخل جلسة Pyrogram العاملة على Render (دون فتح جلسة ثانية)."""
+    op = str(body.get("op", ""))
+    if op not in ("dialogs", "history", "chat"):
+        raise HTTPException(status_code=400, detail="عملية الفحص غير مدعومة")
+    payload = {"op": op}
+    if "chat_id" in body:
+        payload["chat_id"] = body["chat_id"]
+    if "limit" in body:
+        payload["limit"] = body["limit"]
+    command_id = store.add_command(None, "user", "inspect", payload)
+    return {"ok": True, "id": command_id, "status": "pending"}
+
+
+@app.get("/api/inspect/{command_id}")
+def inspect_result(command_id: int) -> dict:
+    row = store.get_command(command_id)
+    if not row or row["action"] != "inspect":
+        raise HTTPException(status_code=404, detail="طلب الفحص غير موجود")
+    path = INSPECT_DIR / f"{command_id}.json"
+    data = None
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+    return {
+        "id": command_id,
+        "status": row["status"],
+        "result": row.get("result"),
+        "data": data,
+    }
 
 
 @app.get("/api/export/users.csv")
