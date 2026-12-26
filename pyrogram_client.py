@@ -86,6 +86,18 @@ async def capture_message(_client, message) -> None:
             log.warning("تعذّر تنزيل مرفق الرسالة %s: %s", message_id, error)
 
 
+def _button_info(button) -> dict:
+    # Pyrogram 2.0.106 يعيد أزرار ReplyKeyboardMarkup كنصوص خام (str) لا ككائنات.
+    if isinstance(button, str):
+        return {"text": button}
+    web_app = getattr(button, "web_app", None)
+    return {
+        "text": getattr(button, "text", "") or "",
+        "callback_data": getattr(button, "callback_data", None),
+        "url": getattr(button, "url", None) or getattr(web_app, "url", None),
+    }
+
+
 def _markup_info(message) -> dict | None:
     markup = getattr(message, "reply_markup", None)
     if not markup:
@@ -94,17 +106,7 @@ def _markup_info(message) -> dict | None:
     for attr in ("inline_keyboard", "keyboard"):
         rows = getattr(markup, attr, None)
         if rows:
-            result[attr] = [
-                [
-                    {
-                        "text": getattr(button, "text", ""),
-                        "callback_data": getattr(button, "callback_data", None),
-                        "url": getattr(button, "url", None),
-                    }
-                    for button in row
-                ]
-                for row in rows
-            ]
+            result[attr] = [[_button_info(button) for button in row] for row in rows]
     return result or None
 
 

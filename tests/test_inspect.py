@@ -118,3 +118,16 @@ def test_run_inspect_extracts_dialogs_history_and_keyboard():
 
     info = asyncio.run(pyrogram_client._run_inspect(personal, {"op": "chat", "chat_id": "shouf_wajma"}))
     assert info["items"][0]["description"] == "وصف الروبوت"
+
+
+def test_run_inspect_handles_raw_string_reply_keyboard_buttons():
+    class _RawMarkup:
+        keyboard = [["📱 شاهد الفيديوهات", "🎁 المهام"], ["👥 الدعوة"]]
+
+    message = _FakeMessage(20, "القائمة")
+    message.reply_markup = _RawMarkup()
+    info = pyrogram_client._message_info(message)
+    assert info["keyboard"]["keyboard"] == [
+        [{"text": "📱 شاهد الفيديوهات"}, {"text": "🎁 المهام"}],
+        [{"text": "👥 الدعوة"}],
+    ]
