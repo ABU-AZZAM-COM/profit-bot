@@ -85,8 +85,8 @@ class _FakeMessage:
 class _FakeDialog:
     def __init__(self, chat, message):
         self.chat = chat
-        self.message = message
-        self.unread_count = 2
+        self.top_message = message
+        self.unread_messages_count = 2
 
 
 class _FakePersonal:

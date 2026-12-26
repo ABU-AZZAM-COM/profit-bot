@@ -137,7 +137,7 @@ async def _run_inspect(personal, payload: dict) -> dict:
         items = []
         async for dialog in personal.get_dialogs(limit=limit):
             chat = dialog.chat
-            last = dialog.message
+            last = getattr(dialog, "top_message", None) or getattr(dialog, "message", None)
             items.append(
                 {
                     "chat_id": chat.id,
@@ -145,7 +145,11 @@ async def _run_inspect(personal, payload: dict) -> dict:
                     "username": getattr(chat, "username", None),
                     "type": str(getattr(chat, "type", "")),
                     "is_bot": bool(getattr(chat, "is_bot", False)),
-                    "unread": int(getattr(dialog, "unread_count", 0) or 0),
+                    "unread": int(
+                        getattr(dialog, "unread_messages_count", None)
+                        if getattr(dialog, "unread_messages_count", None) is not None
+                        else getattr(dialog, "unread_count", 0) or 0
+                    ),
                     "last_text": (last.text or last.caption or "")[:200] if last else "",
                     "last_date": str(getattr(last, "date", "")) if last else "",
                 }
