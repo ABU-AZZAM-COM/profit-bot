@@ -131,6 +131,14 @@ def _message_info(message) -> dict:
     }
 
 
+async def _resolve_chat(personal, chat_id):
+    """يحلّ معرف المحادثة (رقم أو @username) ويهيّئ ذاكرة الأقران في Pyrogram بعد إعادة التشغيل."""
+    if isinstance(chat_id, str) and not chat_id.lstrip("-").isdigit():
+        chat = await personal.get_chat(chat_id.lstrip("@"))
+        return chat
+    return await personal.get_chat(int(chat_id))
+
+
 async def _run_inspect(personal, payload: dict) -> dict:
     """فحص قراءة فقط داخل جلسة الحساب الشخصية نفسها (دون فتح جلسة ثانية)."""
     op = str(payload.get("op", ""))
@@ -162,25 +170,18 @@ async def _run_inspect(personal, payload: dict) -> dict:
         chat_id = payload.get("chat_id")
         if chat_id is None:
             raise ValueError("chat_id مطلوب")
-        if isinstance(chat_id, str) and not chat_id.lstrip("-").isdigit():
-            chat_id = chat_id.lstrip("@")
-        else:
-            chat_id = int(chat_id)
+        chat = await _resolve_chat(personal, chat_id)
         limit = max(1, min(int(payload.get("limit", 60)), 150))
         items = []
-        async for message in personal.get_chat_history(chat_id, limit=limit):
+        async for message in personal.get_chat_history(chat.id, limit=limit):
             items.append(_message_info(message))
-        return {"op": op, "chat_id": str(chat_id), "items": items}
+        return {"op": op, "chat_id": str(chat.id), "items": items}
 
     if op == "chat":
         chat_id = payload.get("chat_id")
         if chat_id is None:
             raise ValueError("chat_id مطلوب")
-        if isinstance(chat_id, str) and not chat_id.lstrip("-").isdigit():
-            chat_id = chat_id.lstrip("@")
-        else:
-            chat_id = int(chat_id)
-        chat = await personal.get_chat(chat_id)
+        chat = await _resolve_chat(personal, chat_id)
         return {
             "op": op,
             "items": [
