@@ -90,6 +90,10 @@ class _FakeDialog:
 
 
 class _FakePersonal:
+    def __init__(self, fail_first_chat=False):
+        self.fail_first_chat = fail_first_chat
+        self.chat_calls = 0
+
     async def get_dialogs(self, limit=100):
         assert limit <= 300
         yield _FakeDialog(_FakeChat(-1001, "شوف و اجمع", "shouf_wajma"), _FakeMessage(11, "مرحباً"))
@@ -99,7 +103,10 @@ class _FakePersonal:
         yield _FakeMessage(12, "اضغط لتبدأ الجمع")
 
     async def get_chat(self, chat_id):
-        return _FakeChat(chat_id, "شوف و اجمع", "shouf_wajma")
+        self.chat_calls += 1
+        if self.fail_first_chat and self.chat_calls == 1:
+            raise RuntimeError("PEER_ID_INVALID")
+        return _FakeChat(-1001 if isinstance(chat_id, str) else chat_id, "شوف و اجمع", "shouf_wajma")
 
 
 def test_run_inspect_extracts_dialogs_history_and_keyboard():
@@ -118,6 +125,11 @@ def test_run_inspect_extracts_dialogs_history_and_keyboard():
 
     info = asyncio.run(pyrogram_client._run_inspect(personal, {"op": "chat", "chat_id": "shouf_wajma"}))
     assert info["items"][0]["description"] == "وصف الروبوت"
+
+    cold = _FakePersonal(fail_first_chat=True)
+    warmed = asyncio.run(pyrogram_client._run_inspect(cold, {"op": "history", "chat_id": "shouf_wajma", "limit": 10}))
+    assert warmed["items"][0]["text"] == "اضغط لتبدأ الجمع"
+    assert cold.chat_calls == 2
 
 
 def test_run_inspect_handles_raw_string_reply_keyboard_buttons():

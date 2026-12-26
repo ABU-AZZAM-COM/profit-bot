@@ -134,9 +134,16 @@ def _message_info(message) -> dict:
 async def _resolve_chat(personal, chat_id):
     """يحلّ معرف المحادثة (رقم أو @username) ويهيّئ ذاكرة الأقران في Pyrogram بعد إعادة التشغيل."""
     if isinstance(chat_id, str) and not chat_id.lstrip("-").isdigit():
-        chat = await personal.get_chat(chat_id.lstrip("@"))
-        return chat
-    return await personal.get_chat(int(chat_id))
+        lookup = chat_id.lstrip("@")
+    else:
+        lookup = int(chat_id)
+    try:
+        return await personal.get_chat(lookup)
+    except Exception:
+        # بعد إعادة تشغيل Render تكون ذاكرة الأقران فارغة؛ قراءة المحادثات تعيد بناءها.
+        async for _dialog in personal.get_dialogs(limit=300):
+            pass
+        return await personal.get_chat(lookup)
 
 
 async def _run_inspect(personal, payload: dict) -> dict:
